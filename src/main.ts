@@ -51,7 +51,13 @@ export default class CitedPlugin extends Plugin {
       callback: () => void this.revealViews(),
     });
 
-    this.app.workspace.onLayoutReady(() => void this.revealViews({ onlyIfEnabled: true }));
+    // "Open on launch" means when Obsidian launches. If the layout is already
+    // ready, Cited is being enabled, updated or reloaded mid-session: its
+    // existing panels come back by themselves, but not yet at this point, so
+    // revealViews would find none and open a second set beside them.
+    if (!this.app.workspace.layoutReady) {
+      this.app.workspace.onLayoutReady(() => void this.revealViews({ onlyIfEnabled: true }));
+    }
   }
 
   onunload(): void {

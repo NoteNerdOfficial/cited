@@ -2201,7 +2201,9 @@ var CitedPlugin = class extends import_obsidian8.Plugin {
       name: "Ask about your vault",
       callback: () => void this.revealViews()
     });
-    this.app.workspace.onLayoutReady(() => void this.revealViews({ onlyIfEnabled: true }));
+    if (!this.app.workspace.layoutReady) {
+      this.app.workspace.onLayoutReady(() => void this.revealViews({ onlyIfEnabled: true }));
+    }
   }
   onunload() {
     this.claudePool.dispose();
