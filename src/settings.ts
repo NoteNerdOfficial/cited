@@ -208,6 +208,16 @@ export class CitedSettingTab extends PluginSettingTab {
             new Notice("Cited: conversation history cleared.");
           })
       );
+
+    new Setting(containerEl).setName("Support").setHeading();
+    new Setting(containerEl)
+      .setName("Buy me a coffee")
+      .setDesc("Cited is free and built by one person. If it saves you time, a coffee helps keep it going.")
+      .addButton((btn) =>
+        btn.setButtonText("Buy me a coffee").onClick(() => {
+          window.open("https://buymeacoffee.com/notenerd", "_blank");
+        })
+      );
   }
 
   /** Status line lives in its own element so Test doesn't need a full
