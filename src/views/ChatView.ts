@@ -7,6 +7,7 @@ import { copyAnswerWithCitations, exportAnswerToNote, insertAnswerAtCursor } fro
 import { FolderPicker } from "../ui/FolderPicker";
 import { ClaimPopover } from "../ui/ClaimPopover";
 import { iconButton } from "../ui/excerpt";
+import { STRENGTH_LABEL } from "../ui/strength";
 import { errorMessage } from "../util/errors";
 import type CitedPlugin from "../main";
 import { MODEL_OPTIONS } from "../settings";
@@ -15,7 +16,8 @@ export const CHAT_VIEW_TYPE = "cited-chat";
 
 const LIVE_RENDER_MS = 80;
 const PREWARM_AFTER_RENDER_MS = 300;
-const FOCUS_HIGHLIGHT_MS = 2500;
+/** How long a picked sentence flashes before settling to a soft tint. */
+const FLASH_MS = 1200;
 /** Below this share of sentences sourced, the verdict shows as a warning. */
 const LOW_COVERAGE = 0.6;
 const LIVE_STEPS_SHOWN = 5;
@@ -57,8 +59,6 @@ export function formatTimings(t: QueryTimings): string {
   return phases.length ? `${head} — ${phases.join(" · ")}` : head;
 }
 
-const STRENGTH_LABEL = { strong: "Strong", moderate: "Moderate", weak: "Weak" } as const;
-
 function plural(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`;
 }
@@ -77,6 +77,7 @@ interface RenderedTurn {
 /** The CSS Custom Highlight API: underlines sourced text without wrapping
  *  it in elements (which would fight with the rendered markdown). */
 interface HighlightLike {
+  priority?: number;
   add(range: Range): void;
   delete(range: Range): void;
   clear(): void;
@@ -118,13 +119,17 @@ export class ChatView extends ItemView {
   private livePhase: LivePhase = "searching";
 
   private prewarmTimer: number | null = null;
-  private focusTimer: number | null = null;
+  private flashTimer: number | null = null;
   private wasLoading = false;
   private restoredRequest: unknown = null;
 
   private popover: ClaimPopover;
   private sourced: HighlightLike | null = null;
-  private focused: HighlightLike | null = null;
+  /** The sentence or claim last picked (strip, marker, sources panel):
+   *  tinted until something else is picked. */
+  private selected: HighlightLike | null = null;
+  /** The same, strongly, for FLASH_MS after it's picked. */
+  private flash: HighlightLike | null = null;
   private unsourced: HighlightLike | null = null;
   /** The sentence under the pointer in the coverage strip. */
   private hovered: HighlightLike | null = null;
@@ -156,6 +161,15 @@ export class ChatView extends ItemView {
     this.contentEl.empty();
     this.contentEl.addClass("cited-chat-view");
     this.historyEl = this.contentEl.createDiv({ cls: "cited-chat-history" });
+    // A click elsewhere in the answers, or Esc, lets go of the picked sentence.
+    this.historyEl.addEventListener("click", (e) => {
+      if ((e.target as HTMLElement).closest(".cited-marker, .cited-strip-segment, button, a")) return;
+      if (!this.historyEl.win.getSelection()?.isCollapsed) return;
+      this.clearSelection();
+    });
+    this.contentEl.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") this.clearSelection();
+    });
     this.buildComposer(this.contentEl.createDiv({ cls: "cited-composer" }));
     this.setUpHighlights();
 
@@ -178,11 +192,12 @@ export class ChatView extends ItemView {
     this.clearTurns();
     const registry = (this.contentEl.win as unknown as HighlightWindow).CSS.highlights;
     registry?.delete("cited-sourced");
-    registry?.delete("cited-focus");
+    registry?.delete("cited-selected");
+    registry?.delete("cited-flash");
     registry?.delete("cited-unsourced");
     registry?.delete("cited-hover");
     if (this.prewarmTimer !== null) window.clearTimeout(this.prewarmTimer);
-    if (this.focusTimer !== null) window.clearTimeout(this.focusTimer);
+    if (this.flashTimer !== null) window.clearTimeout(this.flashTimer);
   }
 
   /** Puts the cursor in the question box (ribbon icon / command). */
@@ -209,12 +224,15 @@ export class ChatView extends ItemView {
     const win = this.contentEl.win as unknown as HighlightWindow;
     if (!win.Highlight || !win.CSS.highlights) return;
     this.sourced = new win.Highlight();
-    this.focused = new win.Highlight();
+    this.selected = new win.Highlight();
+    this.flash = new win.Highlight();
+    this.flash.priority = 1;
     this.unsourced = new win.Highlight();
     this.hovered = new win.Highlight();
     win.CSS.highlights.set("cited-sourced", this.sourced);
     win.CSS.highlights.set("cited-hover", this.hovered);
-    win.CSS.highlights.set("cited-focus", this.focused);
+    win.CSS.highlights.set("cited-selected", this.selected);
+    win.CSS.highlights.set("cited-flash", this.flash);
     win.CSS.highlights.set("cited-unsourced", this.unsourced);
   }
 
@@ -264,7 +282,7 @@ export class ChatView extends ItemView {
       for (const range of turn.unsourced) this.unsourced?.delete(range);
     }
     this.turns.clear();
-    this.focused?.clear();
+    this.clearSelection();
     this.hovered?.clear();
   }
 
@@ -433,11 +451,12 @@ export class ChatView extends ItemView {
       const claim = sentence.claimId ? turn.claims.find((c) => c.id === sentence.claimId) : undefined;
       const strength = claim ? claimStrength(claim.citations) : null;
       const n = claim ? numbers.get(claim.id) : undefined;
-      const label = strength ? `${STRENGTH_LABEL[strength]}: claim ${n}` : "Unsourced";
-      const preview = sentence.range.toString().trim();
+      const label = strength ? `Claim ${n} · ${STRENGTH_LABEL[strength]}` : "Unsourced";
+      const preview = sentence.range.toString().trim().replace(/\s+/g, " ");
+      // Obsidian shows aria-label as the tooltip, so no title as well.
       const segment = strip.createEl("button", {
         cls: `cited-strip-segment is-${strength ?? "unsourced"}`,
-        attr: { type: "button", title: `${label} · ${preview.length > 80 ? `${preview.slice(0, 80)}…` : preview}`, "aria-label": `${label}: ${preview}` },
+        attr: { type: "button", "aria-label": `${label} · ${preview.length > 90 ? `${preview.slice(0, 90)}…` : preview}` },
       });
       segment.style.flexGrow = String(sentence.length);
       if (claim) segment.dataset.claimId = claim.id;
@@ -445,12 +464,12 @@ export class ChatView extends ItemView {
       segment.addEventListener("mouseleave", () => this.hovered?.clear());
       segment.addEventListener("click", () => {
         sentence.range.startContainer.parentElement?.scrollIntoView({ behavior: "smooth", block: "center" });
+        this.hovered?.clear();
         if (claim) {
           this.plugin.conversationStore.focusClaim(claim.id);
           this.flashClaim(claim.id);
         } else {
-          this.hovered?.add(sentence.range);
-          window.setTimeout(() => this.hovered?.clear(), FOCUS_HIGHLIGHT_MS);
+          this.select(sentence.range, [segment]);
         }
       });
     }
@@ -522,17 +541,40 @@ export class ChatView extends ItemView {
     });
   }
 
-  /** Underlines one claim more strongly for a moment and scrolls to it --
-   *  from a marker click, or a claim picked in the sources panel. */
+  /** Picks out one claim -- from a marker, a strip segment, or a claim
+   *  opened in the sources panel. */
   private flashClaim(claimId: string): Range | null {
     let range: Range | null = null;
     for (const turn of this.turns.values()) range = turn.ranges.get(claimId) ?? range;
-    if (!range || !this.focused) return range;
-    this.focused.clear();
-    this.focused.add(range);
-    if (this.focusTimer !== null) window.clearTimeout(this.focusTimer);
-    this.focusTimer = window.setTimeout(() => this.focused?.clear(), FOCUS_HIGHLIGHT_MS);
+    if (!range) return null;
+    const segments = this.historyEl.querySelectorAll<HTMLElement>(`.cited-strip-segment[data-claim-id="${CSS.escape(claimId)}"]`);
+    this.select(range, Array.from(segments));
     return range;
+  }
+
+  /** A strong flash on arrival, so the eye lands on it, then a soft tint
+   *  (and its strip segments lit) that stays until something else is
+   *  picked, the answer is clicked elsewhere, or Esc. */
+  private select(range: Range, segments: HTMLElement[]): void {
+    this.clearSelection();
+    this.selected?.add(range);
+    this.flash?.add(range);
+    for (const segment of segments) {
+      segment.addClass("is-selected");
+      segment.parentElement?.addClass("has-selected");
+    }
+    this.flashTimer = window.setTimeout(() => {
+      this.flashTimer = null;
+      this.flash?.clear();
+    }, FLASH_MS);
+  }
+
+  private clearSelection(): void {
+    this.selected?.clear();
+    this.flash?.clear();
+    if (this.flashTimer !== null) window.clearTimeout(this.flashTimer);
+    this.flashTimer = null;
+    this.historyEl?.querySelectorAll(".is-selected, .has-selected").forEach((el) => el.removeClasses(["is-selected", "has-selected"]));
   }
 
   private revealClaim = (claimId: string): void => {
@@ -711,7 +753,6 @@ export class ChatView extends ItemView {
     setIcon(button.createSpan({ cls: "cited-scope-icon", attr: { "aria-hidden": "true" } }), "chevron-down");
     const where = scope ? `Searching ${scope}` : "Searching the whole vault";
     button.setAttribute("aria-label", `${where}. Change folder`);
-    button.setAttribute("title", where);
   }
 
   /** Whole vault, the current note's folder, or any folder picked by name. */

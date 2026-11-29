@@ -1,9 +1,10 @@
 import { ItemView, setIcon, WorkspaceLeaf } from "obsidian";
 import { Citation, CitedAnswer, Claim } from "../model";
-import { CitationKind, citationKind, claimNumbers, ClaimStrength, claimStrength, weakestKind } from "../citations/markers";
+import { claimNumbers, ClaimStrength, claimStrength } from "../citations/markers";
 import { openCitation } from "../citations/openCitation";
 import { stripMarkdown } from "../util/stripMarkdown";
 import { iconButton, renderExcerpt } from "../ui/excerpt";
+import { renderCitationNotes, renderSignal, renderStrength, showsOwnKind, STRENGTH_LABEL, STRENGTHS } from "../ui/strength";
 import type CitedPlugin from "../main";
 
 export const CITED_VIEW_TYPE = "cited-results";
@@ -11,35 +12,12 @@ export const CITED_VIEW_TYPE = "cited-results";
 /** Characters of context shown on each side of a cited passage. */
 const EXCERPT_CONTEXT = 160;
 
-const STRENGTH_LABEL: Record<ClaimStrength, string> = { strong: "Strong", moderate: "Moderate", weak: "Weak" };
-
-/** How each citation checked out, in words. */
-const KIND_LABEL: Record<CitationKind, { text: string; help: string }> = {
-  quoted: { text: "quoted", help: "Found word for word in the note Claude read." },
-  inferred: { text: "paraphrased", help: "A paraphrase of a passage found in the note." },
-  unlocated: { text: "passage not found", help: "A paraphrase, but the passage it draws on couldn't be found in the note. Check it before relying on it." },
-  "quote not found": { text: "quote not found", help: "Claude called this a quote, but it isn't in what Claude read. Check it before relying on it." },
-};
-
 function plural(n: number, one: string): string {
   return `${n} ${n === 1 ? one : `${one}s`}`;
 }
 
-/** Three rising bars, filled to the claim's strength. */
-function signal(container: HTMLElement, strength: ClaimStrength): void {
-  const el = container.createSpan({ cls: `cited-signal is-${strength}`, attr: { "aria-hidden": "true" } });
-  for (let i = 0; i < 3; i++) el.createSpan();
-}
-
-/** "quoted in 2 notes", "paraphrased from 1 note", "passage not found in
- *  the note": why a claim got its strength. */
-function strengthReason(claim: Claim): string {
-  const kind = weakestKind(claim.citations);
-  const notes = plural(new Set(claim.citations.map((c) => c.file)).size, "note");
-  if (kind === "quoted") return `quoted in ${notes}`;
-  if (kind === "inferred") return claim.citations.some((c) => citationKind(c) === "quoted") ? `partly paraphrased · ${notes}` : `paraphrased from ${notes}`;
-  return kind === "unlocated" ? "passage not found in the note" : "quote not found in the note";
-}
+/** Answer order is 0; weakest first sorts weak, moderate, strong. */
+const WEAKNESS: Record<ClaimStrength, number> = { weak: 0, moderate: 1, strong: 2 };
 
 /** A button that expands/collapses `body`, with the right ARIA state. */
 function disclosure(button: HTMLElement, body: HTMLElement, expanded: boolean): void {
@@ -58,6 +36,10 @@ export class CitedView extends ItemView {
   /** To spot a new answer (or another conversation) arriving. */
   private seenConversationId: string | null = null;
   private seenTurnCount = 0;
+  /** Show only claims of this strength (null: all), in every answer. */
+  private strengthFilter: ClaimStrength | null = null;
+  /** Weakest claims first instead of answer order. */
+  private weakestFirst = false;
 
   constructor(leaf: WorkspaceLeaf, private plugin: CitedPlugin) {
     super(leaf);
@@ -90,6 +72,9 @@ export class CitedView extends ItemView {
     this.expandedClaimIds.add(claimId);
     const turn = this.plugin.conversationStore.getConversation().turns.find((t) => t.claims.some((c) => c.id === claimId));
     if (turn) this.collapsedTurnIds.delete(turn.turnId);
+    // A claim picked in the answer must be visible, whatever the filter.
+    const claim = turn?.claims.find((c) => c.id === claimId);
+    if (claim && this.strengthFilter && claimStrength(claim.citations) !== this.strengthFilter) this.strengthFilter = null;
     this.render();
     const row = this.contentEl.querySelector<HTMLElement>(`[data-claim-id="${CSS.escape(claimId)}"]`);
     row?.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -141,32 +126,64 @@ export class CitedView extends ItemView {
     setIcon(header.createSpan({ cls: "cited-chevron" }), "chevron-right");
     const text = header.createDiv({ cls: "cited-section-text" });
     text.createDiv({ cls: "cited-section-question", text: turn.question, attr: { title: turn.question } });
+    const fileCount = new Set(turn.claims.flatMap((c) => c.citations.map((ci) => ci.file))).size;
+    const meta = [plural(turn.claims.length, "claim"), plural(fileCount, "note"), ...(turn.scopePath ? [`in ${turn.scopePath}`] : [])];
+    text.createDiv({ cls: "cited-section-meta", text: meta.join(" · ") });
 
-    // "3 strong · 1 moderate · 1 weak · 6 notes"
-    const citations = turn.claims.flatMap((c) => c.citations);
-    const fileCount = new Set(citations.map((c) => c.file)).size;
-    const meta = text.createDiv({ cls: "cited-section-meta" });
-    for (const strength of ["strong", "moderate", "weak"] as const) {
-      const count = turn.claims.filter((c) => claimStrength(c.citations) === strength).length;
-      if (!count) continue;
-      const part = meta.createSpan({ cls: "cited-section-strength" });
-      signal(part, strength);
-      part.createSpan({ text: `${count} ${strength}` });
-    }
-    meta.createSpan({ text: plural(fileCount, "note") });
-    if (turn.scopePath) meta.createSpan({ text: `in ${turn.scopePath}` });
-
-    const list = section.createDiv({ cls: "cited-claims" });
+    const body = section.createDiv({ cls: "cited-section-body" });
+    this.renderFilter(body, turn);
+    const list = body.createDiv({ cls: "cited-claims" });
     const numbers = claimNumbers(turn);
-    const ordered = [...turn.claims].sort((a, b) => (numbers.get(a.id) ?? 0) - (numbers.get(b.id) ?? 0));
-    for (const claim of ordered) this.renderClaim(list, claim, numbers.get(claim.id) ?? 0);
+    const strengths = new Map(turn.claims.map((c) => [c.id, claimStrength(c.citations)]));
+    const shown = turn.claims
+      .filter((c) => !this.strengthFilter || strengths.get(c.id) === this.strengthFilter)
+      .sort((a, b) => {
+        const byStrength = this.weakestFirst ? WEAKNESS[strengths.get(a.id)!] - WEAKNESS[strengths.get(b.id)!] : 0;
+        return byStrength || (numbers.get(a.id) ?? 0) - (numbers.get(b.id) ?? 0);
+      });
+    for (const claim of shown) this.renderClaim(list, claim, numbers.get(claim.id) ?? 0);
+    if (shown.length === 0 && this.strengthFilter) {
+      list.createDiv({ cls: "cited-claims-empty", text: `No ${this.strengthFilter} claims in this answer.` });
+    }
 
-    disclosure(header, list, expanded);
+    disclosure(header, body, expanded);
     header.addEventListener("click", () => {
       const next = this.collapsedTurnIds.has(turn.turnId);
       if (next) this.collapsedTurnIds.delete(turn.turnId);
       else this.collapsedTurnIds.add(turn.turnId);
-      disclosure(header, list, next);
+      disclosure(header, body, next);
+    });
+  }
+
+  /** "All 10 · ▂▄▆ Strong 3 · ▂▄ Moderate 1 · ▂ Weak 6" to show one
+   *  strength only, and a toggle to list the weakest claims first. */
+  private renderFilter(container: HTMLElement, turn: CitedAnswer): void {
+    const bar = container.createDiv({ cls: "cited-filter", attr: { role: "toolbar", "aria-label": "Filter claims by strength" } });
+    const chip = (label: string, count: number, value: ClaimStrength | null) => {
+      const on = this.strengthFilter === value;
+      const button = bar.createEl("button", { cls: "cited-filter-chip", attr: { type: "button", "aria-pressed": String(on) } });
+      if (value) renderSignal(button, value);
+      button.createSpan({ text: label });
+      button.createSpan({ cls: "cited-filter-count", text: String(count) });
+      button.addEventListener("click", () => {
+        this.strengthFilter = on ? null : value;
+        this.render();
+      });
+    };
+    chip("All", turn.claims.length, null);
+    for (const strength of STRENGTHS) {
+      const count = turn.claims.filter((c) => claimStrength(c.citations) === strength).length;
+      if (count) chip(STRENGTH_LABEL[strength], count, strength);
+    }
+    const sort = bar.createEl("button", {
+      cls: "cited-filter-sort",
+      attr: { type: "button", "aria-pressed": String(this.weakestFirst), title: this.weakestFirst ? "Back to answer order" : "List the weakest claims first" },
+    });
+    setIcon(sort.createSpan({ cls: "cited-filter-sort-icon", attr: { "aria-hidden": "true" } }), "arrow-down-wide-narrow");
+    sort.createSpan({ text: "Weakest first" });
+    sort.addEventListener("click", () => {
+      this.weakestFirst = !this.weakestFirst;
+      this.render();
     });
   }
 
@@ -181,23 +198,11 @@ export class CitedView extends ItemView {
     summary.createSpan({ cls: "cited-claim-number", text: String(n) });
     const info = summary.createDiv({ cls: "cited-claim-info" });
     info.createDiv({ cls: "cited-claim-text", text: stripMarkdown(claim.text) });
-    // How well the claim is backed, at a glance: its weakest citation.
-    const strength = claimStrength(claim.citations);
-    const meta = info.createDiv({ cls: `cited-claim-meta is-${strength}` });
-    signal(meta, strength);
-    meta.createSpan({ cls: "cited-claim-strength", text: STRENGTH_LABEL[strength] });
-    meta.createSpan({ text: `· ${strengthReason(claim)}` });
-    const deleted = claim.citations.filter((c) => c.missing).length;
-    const changed = claim.citations.filter((c) => c.stale && !c.missing).length;
-    if (changed) meta.createSpan({ cls: "cited-warning", text: `· ${changed} changed` });
-    if (deleted) meta.createSpan({ cls: "cited-warning", text: `· ${deleted} deleted` });
+    renderStrength(info, claim);
     setIcon(summary.createSpan({ cls: "cited-chevron" }), "chevron-right");
 
     const body = row.createDiv({ cls: "cited-claim-body" });
-    // Each passage's own kind is worth saying only when it adds something:
-    // several sources, or one that differs from the claim's overall kind.
-    const claimKind = weakestKind(claim.citations);
-    for (const citation of claim.citations) this.renderCitation(body, citation, claim.citations.length > 1 || citationKind(citation) !== claimKind);
+    for (const citation of claim.citations) this.renderCitation(body, citation, showsOwnKind(claim, citation));
 
     row.toggleClass("is-expanded", expanded);
     disclosure(summary, body, expanded);
@@ -224,14 +229,7 @@ export class CitedView extends ItemView {
     if (folder) link.createSpan({ cls: "cited-file-folder", text: folder });
     link.addEventListener("click", (e) => void openCitation(this.app, citation, e.metaKey || e.ctrlKey));
 
-    const kind = citationKind(citation);
-    const notes: Array<{ text: string; help: string; warn: boolean }> = [];
-    if (showKind) notes.push({ ...KIND_LABEL[kind], warn: kind === "unlocated" || kind === "quote not found" });
-    if (citation.missing) notes.push({ text: "deleted", help: "This note has been deleted or moved out of the vault since.", warn: true });
-    else if (citation.stale) notes.push({ text: "changed", help: "This note has been edited since it was cited; the passage may differ now.", warn: true });
-    for (const note of notes) {
-      head.createSpan({ cls: `cited-citation-kind${note.warn ? " cited-warning" : ""}`, text: note.text, attr: { title: note.help } });
-    }
+    renderCitationNotes(head, citation, showKind);
     iconButton(head, "arrow-up-right", "Open in a new tab", "cited-open").addEventListener("click", () => void openCitation(this.app, citation, true));
 
     renderExcerpt(row, citation, EXCERPT_CONTEXT);

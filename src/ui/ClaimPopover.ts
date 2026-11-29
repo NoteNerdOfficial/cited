@@ -1,7 +1,8 @@
 import { App } from "obsidian";
 import { Claim } from "../model";
 import { openCitation } from "../citations/openCitation";
-import { renderBadges, renderExcerpt } from "./excerpt";
+import { renderExcerpt } from "./excerpt";
+import { renderCitationNotes, renderStrength, showsOwnKind } from "./strength";
 
 const SHOW_DELAY_MS = 250;
 const HIDE_DELAY_MS = 200;
@@ -81,18 +82,20 @@ export class ClaimPopover {
       anchor.focus();
     });
 
-    el.createDiv({ cls: "cited-popover-title", text: `Claim ${n} · ${claim.citations.length === 1 ? "1 source" : `${claim.citations.length} sources`}` });
+    const title = el.createDiv({ cls: "cited-popover-title" });
+    title.createSpan({ cls: "cited-popover-number", text: String(n) });
+    renderStrength(title, claim);
     for (const citation of claim.citations) {
       const row = el.createDiv({ cls: "cited-popover-source" });
       const head = row.createDiv({ cls: "cited-popover-source-head" });
       const name = head.createEl("button", { cls: "cited-file-link", attr: { type: "button" } });
-      name.createSpan({ cls: "cited-file-name", text: citation.file.split("/").pop() ?? citation.file });
+      name.createSpan({ cls: "cited-file-name", text: (citation.file.split("/").pop() ?? citation.file).replace(/\.md$/, "") });
       name.setAttribute("aria-label", `Open ${citation.file} at this passage`);
       name.addEventListener("click", () => {
         this.hide();
         void openCitation(this.app, citation);
       });
-      renderBadges(head, citation);
+      renderCitationNotes(head, citation, showsOwnKind(claim, citation));
       renderExcerpt(row, citation, 60);
     }
     const panel = el.createEl("button", { cls: "cited-popover-panel", text: "Show in sources panel", attr: { type: "button" } });

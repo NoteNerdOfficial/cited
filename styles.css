@@ -147,46 +147,7 @@
   border-radius: var(--radius-s);
 }
 
-/* ---- Badges ---- */
-
-.cited-badge {
-  font-size: var(--font-ui-smaller);
-  line-height: 1.4;
-  padding: 0 var(--size-4-1);
-  border-radius: var(--radius-s);
-  border: 1px solid transparent;
-  white-space: nowrap;
-  flex: 0 0 auto;
-}
-
-.cited-badge.is-quote {
-  color: var(--cited-accent-text);
-  border-color: hsla(var(--interactive-accent-hsl), 0.45);
-}
-
-.cited-badge.is-inferred {
-  color: var(--text-muted);
-  border-color: var(--background-modifier-border);
-  border-style: dashed;
-}
-
-.cited-badge.is-not-found {
-  color: var(--cited-error-text);
-  border-color: rgba(var(--color-red-rgb), 0.45);
-}
-
-.cited-badge.is-warning {
-  color: var(--cited-warning-text);
-  border-color: rgba(var(--color-orange-rgb), 0.45);
-}
-
-.cited-badge.is-unlocated {
-  color: var(--cited-warning-text);
-  border-color: rgba(var(--color-orange-rgb), 0.45);
-  border-style: dashed;
-}
-
-:is(.cited-view, .cited-chat-view) .cited-warning {
+:is(.cited-view, .cited-chat-view, .cited-popover) .cited-warning {
   color: var(--cited-warning-text);
 }
 
@@ -335,13 +296,19 @@
   text-underline-offset: 3px;
 }
 
-::highlight(cited-focus) {
+/* A picked sentence or claim: flashes on arrival, then stays tinted until
+   something else is picked. */
+::highlight(cited-flash) {
   background-color: var(--text-highlight-bg);
+}
+
+::highlight(cited-selected) {
+  background-color: hsla(var(--interactive-accent-hsl), 0.18);
 }
 
 /* The sentence under the pointer in the coverage strip. */
 ::highlight(cited-hover) {
-  background-color: hsla(var(--interactive-accent-hsl), 0.16);
+  background-color: hsla(var(--interactive-accent-hsl), 0.1);
 }
 
 .cited-marker {
@@ -474,12 +441,14 @@
 }
 
 .cited-strip:hover .cited-strip-segment,
-.cited-strip.has-active .cited-strip-segment {
+.cited-strip.has-active .cited-strip-segment,
+.cited-strip.has-selected .cited-strip-segment {
   opacity: 0.4;
 }
 
 .cited-strip .cited-strip-segment:hover,
-.cited-strip .cited-strip-segment.is-active {
+.cited-strip .cited-strip-segment.is-active,
+.cited-strip .cited-strip-segment.is-selected {
   opacity: 1;
 }
 
@@ -829,8 +798,30 @@
 }
 
 .cited-popover-title {
-  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+}
+
+.cited-popover-title .cited-strength {
+  margin-top: 0;
+}
+
+.cited-popover-number {
+  flex: 0 0 auto;
+  min-width: 1.6em;
+  padding: 0 0.3em;
+  border-radius: var(--radius-s);
+  background: hsla(var(--interactive-accent-hsl), 0.14);
+  color: var(--cited-accent-text);
   font-size: var(--font-ui-smaller);
+  font-weight: var(--font-semibold);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.cited-popover-source-head .cited-file-name {
+  font-weight: var(--font-medium);
 }
 
 .cited-popover-source {
@@ -842,7 +833,7 @@
 .cited-popover-source-head {
   display: flex;
   align-items: center;
-  gap: var(--size-4-1);
+  gap: var(--size-2-3);
   min-width: 0;
 }
 
@@ -910,19 +901,77 @@
 }
 
 .cited-section-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--size-2-1) var(--size-4-3);
   color: var(--text-muted);
   font-size: var(--font-ui-smaller);
-  font-variant-numeric: tabular-nums;
-  margin-top: var(--size-2-2);
+  margin-top: 1px;
 }
 
-.cited-section-strength {
-  display: inline-flex;
+.cited-section-body {
+  padding: var(--size-2-3) var(--size-4-2) var(--size-4-2);
+}
+
+/* Filter by strength, and weakest first. */
+.cited-filter {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--size-2-2);
+  padding: var(--size-2-2) var(--size-2-2) var(--size-4-2);
+}
+
+.cited-view .cited-filter :is(.cited-filter-chip, .cited-filter-sort) {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--size-2-3);
+  height: 24px;
+  padding: 0 var(--size-4-2);
+  background: none;
+  box-shadow: none;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 999px;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  cursor: pointer;
+}
+
+.cited-view .cited-filter :is(.cited-filter-chip, .cited-filter-sort):hover {
+  border-color: var(--background-modifier-border-hover);
+  color: var(--text-normal);
+}
+
+.cited-view .cited-filter :is(.cited-filter-chip, .cited-filter-sort)[aria-pressed="true"] {
+  background: hsla(var(--interactive-accent-hsl), 0.12);
+  border-color: hsla(var(--interactive-accent-hsl), 0.5);
+  color: var(--text-normal);
+}
+
+.cited-filter-count {
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.cited-filter-chip[aria-pressed="true"] .cited-filter-count {
+  color: var(--text-muted);
+}
+
+.cited-view .cited-filter .cited-filter-sort {
+  margin-left: auto;
+  border-color: transparent;
+}
+
+.cited-filter-sort-icon {
+  display: inline-flex;
+}
+
+.cited-filter-sort-icon svg {
+  width: var(--icon-xs);
+  height: var(--icon-xs);
+}
+
+.cited-claims-empty {
+  padding: var(--size-4-2);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
 }
 
 /* Claim strength: three rising bars, filled to how well it's backed. */
@@ -954,7 +1003,6 @@
 }
 
 .cited-claims {
-  padding: var(--size-2-3) var(--size-4-2) var(--size-4-2);
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -1025,7 +1073,7 @@
   line-height: 1.45;
 }
 
-.cited-claim-meta {
+.cited-strength {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1035,13 +1083,13 @@
   margin-top: var(--size-2-3);
 }
 
-.cited-claim-strength {
+.cited-strength-label {
   color: var(--text-normal);
   font-weight: var(--font-medium);
   margin-left: var(--size-2-1);
 }
 
-.cited-claim-meta.is-weak .cited-claim-strength {
+.cited-strength.is-weak .cited-strength-label {
   color: var(--cited-warning-text);
 }
 
@@ -1076,7 +1124,7 @@
   white-space: nowrap;
 }
 
-.cited-citation-head .cited-citation-kind:first-of-type {
+:is(.cited-citation-head, .cited-popover-source-head) .cited-citation-kind:first-of-type {
   margin-left: auto;
 }
 

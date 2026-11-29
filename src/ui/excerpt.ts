@@ -1,6 +1,5 @@
 import { setIcon } from "obsidian";
 import { Citation } from "../model";
-import { CitationKind, citationKind } from "../citations/markers";
 
 /** Inline markdown marks dropped from excerpt display. The excerpt is shown
  *  in pieces (before/highlight/after) so this must work on fragments: it
@@ -41,30 +40,6 @@ export function renderExcerpt(container: HTMLElement, citation: Citation, contex
   el.createSpan({ cls: "cited-excerpt-highlight", text: dropMarks(text.slice(from, to)) });
   if (after) el.appendText(after);
   return el;
-}
-
-const BADGE: Record<CitationKind, { cls: string; help: string }> = {
-  quoted: { cls: "is-quote", help: "Found word for word in the note Claude read." },
-  inferred: { cls: "is-inferred", help: "A paraphrase of a passage found in the note." },
-  unlocated: { cls: "is-unlocated", help: "A paraphrase, but the passage it draws on couldn't be found in the note. Check it before relying on it." },
-  "quote not found": { cls: "is-not-found", help: "Claude called this a quote, but it isn't in what Claude read. Check it before relying on it." },
-};
-
-/** The trust badges for one citation: how it was checked, and whether its
- *  source has changed or gone since. */
-export function renderBadges(container: HTMLElement, citation: Citation): void {
-  renderKindBadge(container, citationKind(citation));
-  if (citation.missing) badge(container, "is-warning", "deleted", "This note has been deleted or moved out of the vault since.");
-  else if (citation.stale) badge(container, "is-warning", "changed", "This note has been edited since it was cited; the passage may differ now.");
-}
-
-export function renderKindBadge(container: HTMLElement, kind: CitationKind): void {
-  badge(container, BADGE[kind].cls, kind, BADGE[kind].help);
-}
-
-function badge(container: HTMLElement, cls: string, text: string, help: string): void {
-  const el = container.createSpan({ cls: `cited-badge ${cls}`, text });
-  el.setAttribute("title", help);
 }
 
 /** A small icon-only button. */
