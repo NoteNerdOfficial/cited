@@ -38,16 +38,15 @@ export interface CitedSettings {
   keepClaudeReady: boolean;
 }
 
-/** Models offered in Settings and the chat panel's switcher. */
-/** A button styled as destructive: setDestructive() from Obsidian 1.13,
- *  the same red styling by class on older versions. */
+/** A button styled as destructive, with the red "mod-warning" class every
+ *  supported Obsidian version styles (setWarning() is deprecated and its
+ *  replacement, setDestructive(), needs 1.13). */
 function destructive(button: ButtonComponent): ButtonComponent {
-  const modern = button as ButtonComponent & { setDestructive?: () => ButtonComponent };
-  if (typeof modern.setDestructive === "function") return modern.setDestructive();
   button.buttonEl.addClass("mod-warning");
   return button;
 }
 
+/** Models offered in Settings and the chat panel's switcher. */
 export const MODEL_OPTIONS: Record<string, string> = {
   haiku: "Haiku: fastest",
   sonnet: "Sonnet: balanced",

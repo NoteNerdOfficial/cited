@@ -2466,9 +2466,6 @@ var ConfirmModal = class extends import_obsidian6.Modal {
 
 // src/settings.ts
 function destructive(button) {
-  const modern = button;
-  if (typeof modern.setDestructive === "function")
-    return modern.setDestructive();
   button.buttonEl.addClass("mod-warning");
   return button;
 }

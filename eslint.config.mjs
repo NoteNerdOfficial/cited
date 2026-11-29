@@ -14,6 +14,7 @@ export default defineConfig([
     rules: {
       "obsidianmd/no-static-styles-assignment": "error",
       "obsidianmd/prefer-create-el": "warn",
+      "obsidianmd/no-unsupported-api": "error",
     },
   },
 ]);
