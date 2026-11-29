@@ -1,5 +1,9 @@
 # Cited
 
+<p align="center">
+  <img src="screenshots/cover-hero.png" alt="Every claim, cited: a coverage strip, claim strength and the exact passage, called out on the Cited panels" width="900">
+</p>
+
 Ask a question about your vault and get an answer you can actually trust, because you can see exactly where every claim came from. No external account, no vault contents sent to a third-party API — it runs your own [`claude` CLI](https://claude.com/product/claude-code) locally, read-only, against your own vault.
 
 The problem this solves: an LLM answer that just asserts things is a black box. Cited instead derives its citations from Claude's *actual tool-call transcript* (every `Read`/`Grep` it ran and what came back), not from Claude self-reporting its sources in prose — so a hallucinated citation is structurally impossible. If a claim can't be backed by a real tool call, it doesn't get a citation.
@@ -7,6 +11,14 @@ The problem this solves: an LLM answer that just asserts things is a black box. 
 This makes Cited a natural fit for **researchers** and anyone working out of a **research vault** or **research repo** — literature notes, interview transcripts, primary sources, lab notebooks — where "where did this claim come from" isn't a nice-to-have, it's the whole point. Folder scoping (below) means a researcher can point a question at just one project's notes instead of an entire vault spanning several, and "Export to note" turns an answer straight into a real, footnoted research note with a sources section, ready to cite from.
 
 ## Screenshots
+
+<p align="center">
+  <img src="screenshots/cover-verify.png" alt="Trust, but verify: the verdict, the unsourced sentences tinted, and one strip segment per sentence" width="900">
+</p>
+
+<p align="center">
+  <img src="screenshots/cover-export.png" alt="Answer in, note out: an exported note with a footnote after each claim and a linked Sources section" width="900">
+</p>
 
 An answer with its coverage strip, and the sources panel with one claim open at its passage (dark theme):
 

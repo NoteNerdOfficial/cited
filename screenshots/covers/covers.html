@@ -1,0 +1,172 @@
+<!doctype html>
+<!--
+  Cited cover shots, 1920x1200 (screenshots/cover-*.png). Render one at a time with
+  ?cover=hero|verify|export
+  (served over http so the screenshots load), then screenshot the viewport.
+  The images beside it are captures of a 1600x1000 Obsidian window in a
+  made-up demo vault; crops and callout coordinates are in that window's CSS
+  pixels, whatever the image's pixel size.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920, initial-scale=1">
+<title>Cited covers</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@500;700&display=block" rel="stylesheet">
+<style>
+  :root {
+    --ink: #121117;
+    --ink-2: #1b1a22;
+    --paper: #f3efe6;
+    --muted: #a29fb0;
+    --faint: #5f5c6c;
+    --marker: #f4d23c;
+    --violet: #8b6cf6;
+    --rule: #2b2934;
+  }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { width: 1920px; height: 1200px; overflow: hidden; }
+  body {
+    background: var(--ink);
+    color: var(--paper);
+    font-family: "Instrument Sans", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    position: relative;
+  }
+  /* A faint baseline grid, like ruled paper, fading out to the right. */
+  body::before {
+    content: "";
+    position: absolute; inset: 0;
+    background: repeating-linear-gradient(to bottom, transparent 0 47px, rgba(243, 239, 230, 0.035) 47px 48px);
+    mask-image: linear-gradient(to right, #000 0 40%, transparent 70%);
+    pointer-events: none;
+  }
+  .copy { position: absolute; left: 112px; top: 96px; width: 640px; z-index: 2; }
+  .kicker { display: flex; align-items: center; gap: 16px; font: 700 20px/1 "JetBrains Mono", monospace; letter-spacing: 0.16em; text-transform: uppercase; }
+  .tag { background: var(--marker); color: var(--ink); padding: 9px 12px 8px; border-radius: 4px; }
+  .ver { color: var(--muted); font-weight: 500; }
+  h1 {
+    margin-top: 44px;
+    font: 400 150px/0.98 "Instrument Serif", serif;
+    letter-spacing: -0.035em;
+    color: var(--paper);
+  }
+  h1 em { font-style: italic; position: relative; z-index: 0; white-space: nowrap; padding: 0 0.04em; }
+  /* The highlighter swipe: a slightly skewed band behind the word. */
+  h1 em::before {
+    content: "";
+    position: absolute; z-index: -1;
+    left: -0.05em; right: -0.03em; top: 0.2em; bottom: 0.04em;
+    background: var(--marker);
+    transform: skew(-6deg) rotate(-1deg);
+    border-radius: 0.04em 0.08em 0.06em 0.03em;
+  }
+  h1 em { color: var(--ink); }
+  h1 sup { font: 700 0.2em/1 "JetBrains Mono", monospace; color: var(--marker); vertical-align: 2.6em; margin-left: 0.08em; letter-spacing: 0; }
+  .lede { margin-top: 40px; font-size: 31px; line-height: 1.32; color: #d9d5cc; text-wrap: pretty; }
+  .notes { position: absolute; left: 112px; bottom: 96px; width: 600px; z-index: 2; }
+  .notes-head { font: 500 16px/1 "JetBrains Mono", monospace; letter-spacing: 0.2em; text-transform: uppercase; color: var(--faint); padding-bottom: 18px; border-bottom: 1px solid var(--rule); }
+  .note { display: grid; grid-template-columns: 52px 1fr; padding: 20px 0 19px; border-bottom: 1px solid var(--rule); }
+  .note b { font: 700 22px/1.3 "JetBrains Mono", monospace; color: var(--marker); }
+  .note div { font-size: 25px; line-height: 1.3; }
+  .note span { display: block; margin-top: 5px; color: var(--muted); font-size: 19px; line-height: 1.35; }
+
+  /* The screenshot, bleeding off the right (and usually bottom) edge. */
+  .shot { position: absolute; z-index: 1; border-radius: 16px; overflow: hidden; background: #1e1e1e;
+    box-shadow: 0 2px 0 rgba(255,255,255,0.06) inset, 0 30px 60px -10px rgba(0,0,0,0.55), 0 12px 24px rgba(0,0,0,0.35);
+    outline: 1px solid rgba(255,255,255,0.08); }
+  .shot img { position: absolute; display: block; }
+  .slab { position: absolute; z-index: 0; background: var(--violet); border-radius: 20px 0 0 20px; }
+  .pin {
+    position: absolute; z-index: 3; width: 46px; height: 46px; margin: -23px 0 0 -23px;
+    border-radius: 50%; background: var(--marker); color: var(--ink);
+    font: 700 22px/46px "JetBrains Mono", monospace; text-align: center;
+    box-shadow: 0 0 0 6px rgba(18, 17, 23, 0.55), 0 8px 18px rgba(0,0,0,0.45);
+  }
+  .ring { position: absolute; z-index: 3; border: 3px solid var(--marker); border-radius: 10px; box-shadow: 0 0 0 4px rgba(18,17,23,0.35); }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+const COVERS = {
+  hero: {
+    tag: "New", ver: "Cited 1.1.0",
+    title: 'Every claim,<br><em>cited.</em>',
+    lede: "Ask your vault anything. See which note backs each sentence, and which sentences nothing backs.",
+    notesHead: "Notes",
+    notes: [
+      ["Every sentence, measured", "A strip under each question shows which lines your notes back."],
+      ["Strong, Moderate or Weak", "Each claim is rated by its weakest source, with the reason."],
+      ["The exact passage", "Open a claim to read the words it rests on, highlighted."],
+    ],
+    img: "hero-src.png",
+    // Crop of the 1600x1000 window, in CSS px, and where it lands on the cover.
+    crop: { x: 44, y: 40, w: 1556, h: 960 }, box: { left: 772, top: 300, width: 1180 },
+    slab: { left: 1560, top: 236, width: 460, height: 260 },
+    pins: [ { n: 1, x: 18, y: 184 }, { n: 2, x: 958, y: 414 }, { n: 3, x: 958, y: 568 } ],
+    rings: [ { x: 54, y: 166, w: 896, h: 36 }, { x: 998, y: 403, w: 176, h: 23 }, { x: 1014, y: 549, w: 552, h: 38 } ],
+  },
+  verify: {
+    tag: "No black box", ver: "Cited 1.1.0",
+    title: 'Trust,<br><em>but verify.</em>',
+    lede: "Every citation is checked against what Claude actually read. Whatever it can't back up stays in plain sight.",
+    notesHead: "What you see",
+    notes: [
+      ["15 of 29 sentences sourced", "The verdict leads each answer and turns orange below 60%."],
+      ["14 unsourced, one click away", "Tint every sentence nothing backs, right in the answer."],
+      ["One segment per sentence", "Hover to point one out. Click to jump there and open its claim."],
+    ],
+    img: "verify-src.png",
+    crop: { x: 44, y: 90, w: 936, h: 740 }, box: { left: 820, top: 230, width: 1080 },
+    slab: { left: 1600, top: 150, width: 420, height: 240 },
+    pins: [ { n: 1, x: 24, y: 177 }, { n: 2, x: 822, y: 178 }, { n: 3, x: 24, y: 222 } ],
+    rings: [ { x: 54, y: 166, w: 246, h: 23 }, { x: 846, y: 167, w: 110, h: 23 }, { x: 54, y: 190, w: 896, h: 12 } ],
+  },
+  export: {
+    tag: "One click", ver: "Cited 1.1.0",
+    title: 'Answer in,<br><em>note out.</em>',
+    lede: "Export any answer as a real research note, footnoted and linked back to every passage it came from.",
+    notesHead: "In the note",
+    notes: [
+      ["A footnote after every claim", "Numbered to match the answer and the sources panel."],
+      ["Sources that link to the passage", "Each one opens the note at the heading it came from."],
+      ["Checked, and labelled", "Quoted or paraphrased, so a reader knows what to trust."],
+    ],
+    img: "export.png",
+    crop: { x: 284, y: 40, w: 1316, h: 960 }, box: { left: 780, top: 300, width: 1180 },
+    slab: { left: 1560, top: 236, width: 460, height: 260 },
+    pins: [ { n: 1, x: 280, y: 152 }, { n: 2, x: 290, y: 370 }, { n: 3, x: 512, y: 504 } ],
+    rings: [ { x: 346, y: 141, w: 32, h: 24 }, { x: 338, y: 357, w: 304, h: 28 }, { x: 400, y: 489, w: 64, h: 22 } ],
+  },
+};
+
+const key = new URLSearchParams(location.search).get("cover") || "hero";
+const c = COVERS[key];
+const scale = c.box.width / c.crop.w;            // cover px per window CSS px
+const boxH = Math.round(c.crop.h * scale);
+const at = (x, y) => ({ left: c.box.left + (x - c.crop.x) * scale, top: c.box.top + (y - c.crop.y) * scale });
+
+document.getElementById("root").innerHTML = `
+  <div class="copy">
+    <div class="kicker"><span class="tag">${c.tag}</span><span class="ver">${c.ver}</span></div>
+    <h1>${c.title}</h1>
+    <p class="lede">${c.lede}</p>
+  </div>
+  <div class="notes">
+    <div class="notes-head">${c.notesHead}</div>
+    ${c.notes.map(([h, s], i) => `<div class="note"><b>${i + 1}</b><div>${h}<span>${s}</span></div></div>`).join("")}
+  </div>
+  <div class="slab" style="left:${c.slab.left}px;top:${c.slab.top}px;width:${c.slab.width}px;height:${c.slab.height}px"></div>
+  <div class="shot" style="left:${c.box.left}px;top:${c.box.top}px;width:${c.box.width}px;height:${boxH}px">
+    <img src="${c.img}" style="width:${1600 * scale}px;left:${-c.crop.x * scale}px;top:${-c.crop.y * scale}px">
+  </div>
+  ${c.rings.map((r) => { const p = at(r.x, r.y); return `<div class="ring" style="left:${p.left}px;top:${p.top}px;width:${r.w * scale}px;height:${r.h * scale}px"></div>`; }).join("")}
+  ${c.pins.map((p) => { const q = at(p.x, p.y); return `<div class="pin" style="left:${q.left}px;top:${q.top}px">${p.n}</div>`; }).join("")}
+`;
+document.fonts.ready.then(() => document.body.setAttribute("data-ready", "1"));
+</script>
+</body>
+</html>
