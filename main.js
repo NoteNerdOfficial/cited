@@ -109,6 +109,7 @@ var import_child_process2 = require("child_process");
 var import_fs2 = require("fs");
 var readline = __toESM(require("readline"));
 var path2 = __toESM(require("path"));
+var import_os2 = require("os");
 
 // src/util/errors.ts
 function errorMessage(err) {
@@ -120,6 +121,22 @@ function isEnoent(err) {
 
 // src/claude/queryVault.ts
 var TIMEOUT_MS = 3e5;
+var TEST_TIMEOUT_MS = 3e4;
+var NON_INTERACTIVE_ARGS = ["--strict-mcp-config", "--permission-mode", "dontAsk"];
+var AUTH_FAILURE_PATTERN = /not logged in|please run.*login|authenticat|\b401\b|invalid.*token|oauth/i;
+function authTokenHint(authToken, confident) {
+  if (authToken)
+    return "";
+  const lead = confident ? "" : "If this keeps happening, try this: ";
+  return ` ${lead}Run "claude setup-token" in a regular terminal and paste the token into Cited's settings under "Claude Code auth token".`;
+}
+async function buildSpawnEnv(authToken) {
+  const loginShellEnv = await resolveLoginShellEnv();
+  const env = { ...process.env, ...loginShellEnv };
+  if (authToken)
+    env.CLAUDE_CODE_OAUTH_TOKEN = authToken;
+  return env;
+}
 function toVaultRelative(vaultBasePath, cwd, absOrRel) {
   const abs = path2.isAbsolute(absOrRel) ? absOrRel : path2.join(cwd, absOrRel);
   return path2.relative(vaultBasePath, abs);
@@ -238,12 +255,12 @@ function parseTranscript(lines, vaultBasePath, cwd, maxTurns) {
   }
   return { rawAnswer, toolCalls, sessionId, resultErrorInfo };
 }
-async function runVaultQuery(claudeBin, vaultBasePath, prompt, maxTurns, scopePath, resumeSessionId, onProgress) {
+async function runVaultQuery(claudeBin, vaultBasePath, prompt, maxTurns, scopePath, resumeSessionId, onProgress, authToken) {
   const queryCwd = scopePath ? path2.join(vaultBasePath, scopePath) : vaultBasePath;
   if (scopePath && (!(0, import_fs2.existsSync)(queryCwd) || !(0, import_fs2.statSync)(queryCwd).isDirectory())) {
     throw new Error(`Cited: scope folder "${scopePath}" doesn't exist in this vault.`);
   }
-  const loginShellEnv = await resolveLoginShellEnv();
+  const env = await buildSpawnEnv(authToken);
   return new Promise((resolve, reject) => {
     const args = [
       "-p",
@@ -262,13 +279,14 @@ async function runVaultQuery(claudeBin, vaultBasePath, prompt, maxTurns, scopePa
       "stream-json",
       "--verbose",
       "--max-turns",
-      String(maxTurns)
+      String(maxTurns),
+      ...NON_INTERACTIVE_ARGS
     ];
     if (resumeSessionId)
       args.push("--resume", resumeSessionId);
     const child = (0, import_child_process2.spawn)(claudeBin, args, {
       cwd: queryCwd,
-      env: { ...process.env, ...loginShellEnv },
+      env,
       stdio: ["ignore", "pipe", "pipe"]
     });
     const rawLines = [];
@@ -279,7 +297,7 @@ async function runVaultQuery(claudeBin, vaultBasePath, prompt, maxTurns, scopePa
         return;
       settled = true;
       child.kill();
-      reject(new Error("Cited: query to claude timed out"));
+      reject(new Error(`Cited: claude timed out after ${TIMEOUT_MS / 1e3}s.${authTokenHint(authToken, false)}`));
     }, TIMEOUT_MS);
     let turn = 0;
     const rl = readline.createInterface({ input: child.stdout });
@@ -325,10 +343,62 @@ async function runVaultQuery(claudeBin, vaultBasePath, prompt, maxTurns, scopePa
       const result = parseTranscript(rawLines, vaultBasePath, queryCwd, maxTurns);
       if (code !== 0 && !result.rawAnswer) {
         const detail = (_a = result.resultErrorInfo) != null ? _a : stderr ? stderr.slice(0, 2e3) : null;
-        reject(new Error(`Cited: claude exited with code ${code}${detail ? `: ${detail}` : ""}`));
+        const hint = detail && AUTH_FAILURE_PATTERN.test(detail) ? authTokenHint(authToken, true) : "";
+        reject(new Error(`Cited: claude exited with code ${code}${detail ? `: ${detail}` : ""}${hint}`));
         return;
       }
       resolve(result);
+    });
+  });
+}
+async function testClaudeConnection(claudeBin, authToken) {
+  const env = await buildSpawnEnv(authToken);
+  await new Promise((resolve, reject) => {
+    const child = (0, import_child_process2.spawn)(claudeBin, ["-p", "Reply with exactly: OK", "--allowedTools", "", "--output-format", "json", ...NON_INTERACTIVE_ARGS], {
+      cwd: (0, import_os2.tmpdir)(),
+      env,
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled)
+        return;
+      settled = true;
+      child.kill();
+      reject(new Error(`No response after ${TEST_TIMEOUT_MS / 1e3}s.`));
+    }, TEST_TIMEOUT_MS);
+    child.stdout.on("data", (chunk) => stdout += chunk.toString());
+    child.stderr.on("data", (chunk) => stderr += chunk.toString());
+    child.on("error", (err) => {
+      if (settled)
+        return;
+      settled = true;
+      clearTimeout(timer);
+      reject(isEnoent(err) ? new Error(`Couldn't find the claude CLI (looked for "${claudeBin}").`) : err);
+    });
+    child.on("close", (code) => {
+      if (settled)
+        return;
+      settled = true;
+      clearTimeout(timer);
+      let isError = code !== 0;
+      let detail = stderr.trim();
+      try {
+        const parsed = JSON.parse(stdout);
+        if (parsed.is_error)
+          isError = true;
+        if (isError && typeof parsed.result === "string")
+          detail = parsed.result;
+      } catch (e) {
+        if (!detail)
+          detail = stdout.trim();
+      }
+      if (isError)
+        reject(new Error(`claude exited with code ${code}${detail ? `: ${detail.slice(0, 500)}` : ""}`));
+      else
+        resolve();
     });
   });
 }
@@ -1288,7 +1358,8 @@ var DEFAULT_SETTINGS = {
   maxTurns: 20,
   citationsFolder: "Citations",
   openChatOnLaunch: true,
-  openSourcesOnLaunch: true
+  openSourcesOnLaunch: true,
+  claudeAuthToken: ""
 };
 var MIN_MAX_TURNS = 1;
 var MAX_MAX_TURNS = 30;
@@ -1327,6 +1398,8 @@ var CitedSettingTab = class extends import_obsidian7.PluginSettingTab {
         await this.plugin.saveSettings();
       })
     );
+    new import_obsidian7.Setting(containerEl).setName("Connection").setHeading();
+    this.displayClaudeAuthTokenSetting(containerEl);
     new import_obsidian7.Setting(containerEl).setName("History").setHeading();
     new import_obsidian7.Setting(containerEl).setName("Clear conversation history").setDesc(
       "Permanently deletes every archived conversation (up to 50 are kept). Your current, active conversation is not affected. This can't be undone -- individual conversations can also be deleted one at a time from the History picker in the chat panel."
@@ -1344,6 +1417,40 @@ var CitedSettingTab = class extends import_obsidian7.PluginSettingTab {
         new import_obsidian7.Notice("Cited: conversation history cleared.");
       })
     );
+  }
+  /** Status line lives in its own element so Test doesn't need a full
+   *  display() re-render (which would drop input focus). */
+  displayClaudeAuthTokenSetting(containerEl) {
+    let statusEl;
+    const setting = new import_obsidian7.Setting(containerEl).setName("Claude Code auth token").setDesc(
+      `Only needed if questions hang or fail with a login error -- common on managed work computers, where a background process started by Obsidian can't read Claude Code's normal Keychain login. Run "claude setup-token" in a regular terminal and paste the result here. Leave blank to use your regular Claude Code login. Stored as plain text in this vault's plugin data.`
+    ).addText((text) => {
+      text.inputEl.type = "password";
+      text.setPlaceholder("sk-ant-oat01-\u2026").setValue(this.plugin.settings.claudeAuthToken).onChange(async (value) => {
+        this.plugin.settings.claudeAuthToken = value.trim();
+        await this.plugin.saveSettings();
+        statusEl.empty();
+        statusEl.removeClass("is-success", "is-error");
+      });
+    }).addButton(
+      (button) => button.setButtonText("Test").onClick(async () => {
+        button.setDisabled(true);
+        statusEl.removeClass("is-success", "is-error");
+        statusEl.setText("Testing\u2026");
+        try {
+          const claudeBin = await this.plugin.getClaudeBin();
+          await testClaudeConnection(claudeBin, this.plugin.settings.claudeAuthToken || void 0);
+          statusEl.setText("Connected -- Cited can reach Claude.");
+          statusEl.addClass("is-success");
+        } catch (err) {
+          statusEl.setText(`Failed: ${errorMessage(err)}`);
+          statusEl.addClass("is-error");
+        } finally {
+          button.setDisabled(false);
+        }
+      })
+    );
+    statusEl = setting.descEl.createDiv({ cls: "cited-setting-status" });
   }
 };
 
@@ -1403,7 +1510,7 @@ var CitedPlugin = class extends import_obsidian8.Plugin {
   async runQuery(question, resumeSessionId, scopePath, onProgress) {
     const claudeBin = await this.getClaudeBin();
     const prompt = buildVaultQuestionPrompt(question, scopePath);
-    return runVaultQuery(claudeBin, this.getVaultBasePath(), prompt, this.settings.maxTurns, scopePath, resumeSessionId, onProgress);
+    return runVaultQuery(claudeBin, this.getVaultBasePath(), prompt, this.settings.maxTurns, scopePath, resumeSessionId, onProgress, this.settings.claudeAuthToken || void 0);
   }
   statMtime(vaultRelativePath) {
     const file = this.app.vault.getAbstractFileByPath(vaultRelativePath);

@@ -628,3 +628,20 @@
   gap: 8px;
   margin-top: 12px;
 }
+
+.cited-setting-status {
+  font-size: var(--font-ui-smaller);
+  margin-top: var(--size-2-2);
+}
+
+.cited-setting-status:empty {
+  display: none;
+}
+
+.cited-setting-status.is-success {
+  color: var(--text-success);
+}
+
+.cited-setting-status.is-error {
+  color: var(--text-error);
+}

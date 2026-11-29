@@ -2,6 +2,7 @@ import { spawn } from "child_process";
 import { existsSync, statSync } from "fs";
 import * as readline from "readline";
 import * as path from "path";
+import { tmpdir } from "os";
 import { isEnoent } from "../util/errors";
 import { resolveLoginShellEnv } from "./claudeBin";
 
@@ -53,10 +54,47 @@ export interface QueryRunResult {
 
 // Scales with maxTurns -- a larger vault needing more search turns also
 // needs proportionally more wall-clock time, especially over a slower
-// (e.g. corporate-proxied) network. 39s was observed for 9 turns in one
+// (e.g. proxied) network. 39s was observed for 9 turns in one
 // real max-turns case, so 300s gives real headroom up to the 30-turn
 // settings ceiling without being effectively unbounded.
 const TIMEOUT_MS = 300_000;
+const TEST_TIMEOUT_MS = 30_000;
+
+/** Every non-interactive `claude` call needs these, not just
+ *  --allowedTools: with no --mcp-config, `claude -p` first tries to connect
+ *  every MCP server in the user's *global* Claude Code config (Slack, Jira,
+ *  Figma...), and if even one needs interactive OAuth -- common on managed
+ *  machines -- a spawned background process waits on it until
+ *  the timeout. --strict-mcp-config with no --mcp-config means "zero MCP
+ *  servers"; --permission-mode dontAsk denies anything not pre-approved
+ *  instead of blocking on an approval prompt nobody can answer. Not
+ *  --bare, which also disables OAuth-token login. Ported from Terminus's
+ *  headlessAssist.ts and speech-to-text's claude-code-cli-provider.ts. */
+const NON_INTERACTIVE_ARGS = ["--strict-mcp-config", "--permission-mode", "dontAsk"];
+
+const AUTH_FAILURE_PATTERN = /not logged in|please run.*login|authenticat|\b401\b|invalid.*token|oauth/i;
+
+/** Pointer at the auth-token setting, only when no token is in use yet --
+ *  confident for an explicit auth error, hedged for an unexplained hang. */
+function authTokenHint(authToken: string | undefined, confident: boolean): string {
+  if (authToken) return "";
+  const lead = confident ? "" : "If this keeps happening, try this: ";
+  return ` ${lead}Run "claude setup-token" in a regular terminal and paste the token into Cited's settings under "Claude Code auth token".`;
+}
+
+/** The env every spawned claude gets: Obsidian's own, plus the login
+ *  shell's (proxy/cert vars), plus the optional setup-token. On some
+ *  machines a freshly spawned claude can't read Claude Code's normal
+ *  Keychain login at all (a differently-signed parent asking for another
+ *  app's Keychain item can raise an off-screen consent dialog that never
+ *  resolves) -- CLAUDE_CODE_OAUTH_TOKEN bypasses that read entirely. Left
+ *  unset when no token is configured, so the default stays the Keychain. */
+async function buildSpawnEnv(authToken: string | undefined): Promise<NodeJS.ProcessEnv> {
+  const loginShellEnv = await resolveLoginShellEnv();
+  const env: NodeJS.ProcessEnv = { ...process.env, ...loginShellEnv };
+  if (authToken) env.CLAUDE_CODE_OAUTH_TOKEN = authToken;
+  return env;
+}
 
 interface PendingToolUse {
   toolUseId: string;
@@ -257,7 +295,8 @@ export async function runVaultQuery(
   maxTurns: number,
   scopePath: string | null,
   resumeSessionId?: string | null,
-  onProgress?: (progress: QueryProgress) => void
+  onProgress?: (progress: QueryProgress) => void,
+  authToken?: string
 ): Promise<QueryRunResult> {
   // Real execution-level scoping, not just a prompt request: Glob/Grep both
   // default to searching their own cwd when Claude doesn't pass an explicit
@@ -272,10 +311,10 @@ export async function runVaultQuery(
   }
 
   // Obsidian's Electron process doesn't inherit the login shell's env (proxy
-  // vars a corporate network may require, etc.) -- without this, `claude`
+  // vars a network may require, etc.) -- without this, `claude`
   // can silently hang trying to reach the API directly instead of failing
   // fast, which is indistinguishable from a slow query until the timeout.
-  const loginShellEnv = await resolveLoginShellEnv();
+  const env = await buildSpawnEnv(authToken);
 
   return new Promise((resolve, reject) => {
     const args = [
@@ -296,6 +335,7 @@ export async function runVaultQuery(
       "--verbose",
       "--max-turns",
       String(maxTurns),
+      ...NON_INTERACTIVE_ARGS,
     ];
     // Carries prior turns' context forward within the same conversation
     // (confirmed working via manual testing: a second call with --resume
@@ -308,7 +348,7 @@ export async function runVaultQuery(
     // observed to end in a non-zero exit rather than just a delay.
     const child = spawn(claudeBin, args, {
       cwd: queryCwd,
-      env: { ...process.env, ...loginShellEnv },
+      env,
       stdio: ["ignore", "pipe", "pipe"],
     });
 
@@ -320,7 +360,7 @@ export async function runVaultQuery(
       if (settled) return;
       settled = true;
       child.kill();
-      reject(new Error("Cited: query to claude timed out"));
+      reject(new Error(`Cited: claude timed out after ${TIMEOUT_MS / 1000}s.${authTokenHint(authToken, false)}`));
     }, TIMEOUT_MS);
 
     let turn = 0;
@@ -370,10 +410,59 @@ export async function runVaultQuery(
         // Prefer the JSON stream's own error info (claude often reports
         // failures there, not stderr) over stderr, over a bare exit code.
         const detail = result.resultErrorInfo ?? (stderr ? stderr.slice(0, 2000) : null);
-        reject(new Error(`Cited: claude exited with code ${code}${detail ? `: ${detail}` : ""}`));
+        const hint = detail && AUTH_FAILURE_PATTERN.test(detail) ? authTokenHint(authToken, true) : "";
+        reject(new Error(`Cited: claude exited with code ${code}${detail ? `: ${detail}` : ""}${hint}`));
         return;
       }
       resolve(result);
+    });
+  });
+}
+
+/** Backs the settings tab's Test button: a minimal, tool-less round trip
+ *  with the same flags/env a real query uses, so a pass means queries will
+ *  authenticate and reach the API. Runs from the OS temp dir since it needs
+ *  no vault access. Throws a readable message on failure. */
+export async function testClaudeConnection(claudeBin: string, authToken?: string): Promise<void> {
+  const env = await buildSpawnEnv(authToken);
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn(claudeBin, ["-p", "Reply with exactly: OK", "--allowedTools", "", "--output-format", "json", ...NON_INTERACTIVE_ARGS], {
+      cwd: tmpdir(),
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      child.kill();
+      reject(new Error(`No response after ${TEST_TIMEOUT_MS / 1000}s.`));
+    }, TEST_TIMEOUT_MS);
+    child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString()));
+    child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
+    child.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(isEnoent(err) ? new Error(`Couldn't find the claude CLI (looked for "${claudeBin}").`) : err);
+    });
+    child.on("close", (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      let isError = code !== 0;
+      let detail = stderr.trim();
+      try {
+        const parsed = JSON.parse(stdout) as { is_error?: boolean; result?: unknown };
+        if (parsed.is_error) isError = true;
+        if (isError && typeof parsed.result === "string") detail = parsed.result;
+      } catch {
+        if (!detail) detail = stdout.trim();
+      }
+      if (isError) reject(new Error(`claude exited with code ${code}${detail ? `: ${detail.slice(0, 500)}` : ""}`));
+      else resolve();
     });
   });
 }

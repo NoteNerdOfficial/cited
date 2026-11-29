@@ -77,7 +77,7 @@ export default class CitedPlugin extends Plugin {
   ) {
     const claudeBin = await this.getClaudeBin();
     const prompt = buildVaultQuestionPrompt(question, scopePath);
-    return runVaultQuery(claudeBin, this.getVaultBasePath(), prompt, this.settings.maxTurns, scopePath, resumeSessionId, onProgress);
+    return runVaultQuery(claudeBin, this.getVaultBasePath(), prompt, this.settings.maxTurns, scopePath, resumeSessionId, onProgress, this.settings.claudeAuthToken || undefined);
   }
 
   private statMtime(vaultRelativePath: string): number | null {

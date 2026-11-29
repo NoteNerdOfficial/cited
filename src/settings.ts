@@ -1,6 +1,8 @@
 import { App, Notice, PluginSettingTab, Setting } from "obsidian";
 import { ConfirmModal } from "./modals/ConfirmModal";
 import type CitedPlugin from "./main";
+import { testClaudeConnection } from "./claude/queryVault";
+import { errorMessage } from "./util/errors";
 
 export interface CitedSettings {
   /** Passed straight through as claude's own --max-turns -- bounds how many
@@ -18,6 +20,10 @@ export interface CitedSettings {
   openChatOnLaunch: boolean;
   /** Same as openChatOnLaunch, for the citations ("sources") panel. */
   openSourcesOnLaunch: boolean;
+  /** Optional long-lived token from `claude setup-token`, passed to the
+   *  spawned claude as CLAUDE_CODE_OAUTH_TOKEN. Empty means use the normal
+   *  Keychain-based Claude Code login. */
+  claudeAuthToken: string;
 }
 
 export const DEFAULT_SETTINGS: CitedSettings = {
@@ -25,6 +31,7 @@ export const DEFAULT_SETTINGS: CitedSettings = {
   citationsFolder: "Citations",
   openChatOnLaunch: true,
   openSourcesOnLaunch: true,
+  claudeAuthToken: "",
 };
 
 export const MIN_MAX_TURNS = 1;
@@ -89,6 +96,9 @@ export class CitedSettingTab extends PluginSettingTab {
         })
       );
 
+    new Setting(containerEl).setName("Connection").setHeading();
+    this.displayClaudeAuthTokenSetting(containerEl);
+
     new Setting(containerEl).setName("History").setHeading();
 
     new Setting(containerEl)
@@ -112,5 +122,49 @@ export class CitedSettingTab extends PluginSettingTab {
             new Notice("Cited: conversation history cleared.");
           })
       );
+  }
+
+  /** Status line lives in its own element so Test doesn't need a full
+   *  display() re-render (which would drop input focus). */
+  private displayClaudeAuthTokenSetting(containerEl: HTMLElement): void {
+    let statusEl: HTMLElement;
+
+    const setting = new Setting(containerEl)
+      .setName("Claude Code auth token")
+      .setDesc(
+        'Only needed if questions hang or fail with a login error -- common on managed work computers, where a background process started by Obsidian can\'t read Claude Code\'s normal Keychain login. Run "claude setup-token" in a regular terminal and paste the result here. Leave blank to use your regular Claude Code login. Stored as plain text in this vault\'s plugin data.'
+      )
+      .addText((text) => {
+        text.inputEl.type = "password";
+        text
+          .setPlaceholder("sk-ant-oat01-…")
+          .setValue(this.plugin.settings.claudeAuthToken)
+          .onChange(async (value) => {
+            this.plugin.settings.claudeAuthToken = value.trim();
+            await this.plugin.saveSettings();
+            statusEl.empty();
+            statusEl.removeClass("is-success", "is-error");
+          });
+      })
+      .addButton((button) =>
+        button.setButtonText("Test").onClick(async () => {
+          button.setDisabled(true);
+          statusEl.removeClass("is-success", "is-error");
+          statusEl.setText("Testing…");
+          try {
+            const claudeBin = await this.plugin.getClaudeBin();
+            await testClaudeConnection(claudeBin, this.plugin.settings.claudeAuthToken || undefined);
+            statusEl.setText("Connected -- Cited can reach Claude.");
+            statusEl.addClass("is-success");
+          } catch (err) {
+            statusEl.setText(`Failed: ${errorMessage(err)}`);
+            statusEl.addClass("is-error");
+          } finally {
+            button.setDisabled(false);
+          }
+        })
+      );
+
+    statusEl = setting.descEl.createDiv({ cls: "cited-setting-status" });
   }
 }

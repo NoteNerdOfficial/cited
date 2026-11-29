@@ -23,6 +23,7 @@ This makes Cited a natural fit for **researchers** and anyone working out of a *
 - **Export to note** — turn any answer into a real Obsidian note: the answer body with each claim followed by a proper `[^1]`-style footnote and a trailing "Sources" section with `[[wikilinks]]` to the cited files.
 - **Conversation history** — start a new conversation any time; past ones are archived (up to 50, oldest dropped first past that) and reopenable from a history picker, resuming with the same underlying Claude session so follow-ups still have context. Individual conversations can be deleted one at a time from that picker, or all at once from Settings — both require confirmation, since neither has an undo path.
 - **Configurable search depth** — a settings slider bounds how many agentic search/read round trips (`claude`'s own `--max-turns`) one question is allowed, trading thoroughness on a large vault against latency/cost.
+- **Optional Claude Code auth token** — if questions hang or fail with a login error (some machines can't read Claude Code's normal Keychain login from a process Obsidian starts), run `claude setup-token` in a terminal and paste the token into Settings → Connection. A **Test** button checks the connection in place.
 - **Live search progress** — while a question is running, a progress bar and status line ("Turn 3 of 8 — Reading note.md") update in real time as the `stream-json` transcript streams in, instead of a static "searching…" message with no sense of how long it'll take or whether it's stuck.
 
 ## Commands
@@ -69,7 +70,7 @@ The build bundles `src/main.ts` into `main.js` with esbuild; `styles.css` is a p
 | Path | Role |
 | --- | --- |
 | `src/main.ts` | Plugin entry: lifecycle, commands, panel layout, settings persistence |
-| `src/settings.ts` | Settings tab (max search turns, export folder, open-on-launch, clear history) + settings type/defaults |
+| `src/settings.ts` | Settings tab (max search turns, export folder, open-on-launch, auth token + Test, clear history) + settings type/defaults |
 | `src/views/ChatView.ts` | Chat panel: ask questions, render answers, inline citation markers |
 | `src/views/CitedView.ts` | Sources panel: claim-grouped, expandable citation list |
 | `src/state/ConversationStore.ts` | Live/archived conversation state, persistence, staleness flagging |

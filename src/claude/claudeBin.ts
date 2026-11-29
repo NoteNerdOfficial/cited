@@ -30,7 +30,7 @@ async function tryLoginShellWhich(bin: string): Promise<string | null> {
   const loginShell = resolveUserShell();
   try {
     const { stdout } = await execFileAsync(loginShell, ["-lic", `which ${bin}`], { timeout: 5000 });
-    // Login-shell startup/logout hooks (MOTD, corporate session-save
+    // Login-shell startup/logout hooks (MOTD, managed-machine session-save
     // scripts, etc.) can print extra lines before or after `which`'s own
     // output, so the resolved path isn't reliably the last line -- scan
     // every line for one that actually names and contains this binary.
@@ -55,7 +55,7 @@ export async function resolveClaudeBin(): Promise<string> {
 
 let cachedLoginShellEnv: Promise<Record<string, string>> | null = null;
 
-/** Corporate networks often require proxy env vars (HTTPS_PROXY etc.), set
+/** Some networks require proxy env vars (HTTPS_PROXY etc.), set
  *  by the login shell's own rc files -- Obsidian's Electron process doesn't
  *  inherit those (same root problem as the PATH lookup above), so a spawned
  *  `claude` can silently hang trying to reach Anthropic's API directly with
