@@ -1837,6 +1837,9 @@ function renderCitationNotes(container, citation, showKind) {
 // src/views/CitedView.ts
 var CITED_VIEW_TYPE = "cited-results";
 var EXCERPT_CONTEXT = 160;
+function noteCount(turns) {
+  return new Set(turns.flatMap((t) => t.claims.flatMap((c) => c.citations.map((ci) => ci.file)))).size;
+}
 function plural2(n, one) {
   return `${n} ${n === 1 ? one : `${one}s`}`;
 }
@@ -1888,6 +1891,7 @@ var CitedView = class extends import_obsidian3.ItemView {
         empty.createEl("p", { text: "The passages behind each answer show up here, grouped by the claim they support." });
         return;
       }
+      this.renderPanelHead(container, turnsWithClaims);
       for (const turn of turnsWithClaims)
         this.renderTurn(container, turn);
       container.scrollTop = scrollTop;
@@ -1937,18 +1941,17 @@ var CitedView = class extends import_obsidian3.ItemView {
     (0, import_obsidian3.setIcon)(header.createSpan({ cls: "cited-chevron" }), "chevron-right");
     const text = header.createDiv({ cls: "cited-section-text" });
     text.createDiv({ cls: "cited-section-question", text: turn.question, attr: { title: turn.question } });
-    const fileCount = new Set(turn.claims.flatMap((c) => c.citations.map((ci) => ci.file))).size;
-    const meta = [plural2(turn.claims.length, "claim"), plural2(fileCount, "note"), ...turn.scopePath ? [`in ${turn.scopePath}`] : []];
-    text.createDiv({ cls: "cited-section-meta", text: meta.join(" \xB7 ") });
-    const body = section.createDiv({ cls: "cited-section-body" });
-    this.renderFilter(body, turn);
-    const list = body.createDiv({ cls: "cited-claims" });
     const numbers = claimNumbers(turn);
-    const strengths = new Map(turn.claims.map((c) => [c.id, claimStrength(c.citations)]));
-    const shown = turn.claims.filter((c) => !this.strengthFilter || strengths.get(c.id) === this.strengthFilter).sort((a, b) => {
+    const filter = this.strengthFilter;
+    const shown = turn.claims.filter((c) => !filter || claimStrength(c.citations) === filter).sort((a, b) => {
       var _a2, _b;
       return ((_a2 = numbers.get(a.id)) != null ? _a2 : 0) - ((_b = numbers.get(b.id)) != null ? _b : 0);
     });
+    const claims = filter ? `${shown.length} of ${plural2(turn.claims.length, "claim")}` : plural2(turn.claims.length, "claim");
+    const meta = [claims, plural2(noteCount([turn]), "note"), ...turn.scopePath ? [`in ${turn.scopePath}`] : []];
+    text.createDiv({ cls: "cited-section-meta", text: meta.join(" \xB7 ") });
+    const body = section.createDiv({ cls: "cited-section-body" });
+    const list = body.createDiv({ cls: "cited-claims" });
     for (const claim of shown)
       this.renderClaim(list, claim, (_a = numbers.get(claim.id)) != null ? _a : 0);
     if (shown.length === 0 && this.strengthFilter) {
@@ -1964,10 +1967,22 @@ var CitedView = class extends import_obsidian3.ItemView {
       disclosure(header, body, next);
     });
   }
-  /** "All 10 · ▂▄▆ Strong 3 · ▂▄ Moderate 1 · ▂ Weak 6": show one
-   *  strength only. */
-  renderFilter(container, turn) {
-    const bar = container.createDiv({ cls: "cited-filter", attr: { role: "toolbar", "aria-label": "Filter claims by strength" } });
+  /** The panel's title, what the conversation's sources add up to, and
+   *  chips that show one strength only ("All 22 · Strong 9 · Weak 13"),
+   *  across every answer. */
+  renderPanelHead(container, turns) {
+    const head = container.createDiv({ cls: "cited-panel-head" });
+    head.createDiv({ cls: "cited-panel-title", text: "Sources" });
+    const claims = turns.flatMap((t) => t.claims);
+    const scopes = new Set(turns.map((t) => t.scopePath));
+    const scope = scopes.size === 1 ? [...scopes][0] : null;
+    const summary = [
+      turns.length === 1 ? `${plural2(claims.length, "claim")} from ${plural2(noteCount(turns), "note")}` : `${plural2(claims.length, "claim")} across ${turns.length} answers`,
+      ...turns.length > 1 ? [plural2(noteCount(turns), "note")] : [],
+      ...scope ? [`in ${scope}`] : []
+    ];
+    head.createDiv({ cls: "cited-panel-summary", text: summary.join(" \xB7 ") });
+    const bar = head.createDiv({ cls: "cited-filter", attr: { role: "toolbar", "aria-label": "Show claims of one strength" } });
     const chip = (label, count, value) => {
       const on = this.strengthFilter === value;
       const button = bar.createEl("button", { cls: "cited-filter-chip", attr: { type: "button", "aria-pressed": String(on) } });
@@ -1980,10 +1995,10 @@ var CitedView = class extends import_obsidian3.ItemView {
         this.render();
       });
     };
-    chip("All", turn.claims.length, null);
+    chip("All", claims.length, null);
     for (const strength of STRENGTHS) {
-      const count = turn.claims.filter((c) => claimStrength(c.citations) === strength).length;
-      if (count)
+      const count = claims.filter((c) => claimStrength(c.citations) === strength).length;
+      if (count || this.strengthFilter === strength)
         chip(STRENGTH_LABEL[strength], count, strength);
     }
   }

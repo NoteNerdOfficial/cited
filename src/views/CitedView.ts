@@ -12,6 +12,11 @@ export const CITED_VIEW_TYPE = "cited-results";
 /** Characters of context shown on each side of a cited passage. */
 const EXCERPT_CONTEXT = 160;
 
+/** Distinct notes cited across `turns`. */
+function noteCount(turns: CitedAnswer[]): number {
+  return new Set(turns.flatMap((t) => t.claims.flatMap((c) => c.citations.map((ci) => ci.file)))).size;
+}
+
 function plural(n: number, one: string): string {
   return `${n} ${n === 1 ? one : `${one}s`}`;
 }
@@ -94,6 +99,7 @@ export class CitedView extends ItemView {
       return;
     }
 
+    this.renderPanelHead(container, turnsWithClaims);
     for (const turn of turnsWithClaims) this.renderTurn(container, turn);
     container.scrollTop = scrollTop;
   };
@@ -121,19 +127,18 @@ export class CitedView extends ItemView {
     setIcon(header.createSpan({ cls: "cited-chevron" }), "chevron-right");
     const text = header.createDiv({ cls: "cited-section-text" });
     text.createDiv({ cls: "cited-section-question", text: turn.question, attr: { title: turn.question } });
-    const fileCount = new Set(turn.claims.flatMap((c) => c.citations.map((ci) => ci.file))).size;
-    const meta = [plural(turn.claims.length, "claim"), plural(fileCount, "note"), ...(turn.scopePath ? [`in ${turn.scopePath}`] : [])];
+    const numbers = claimNumbers(turn);
+    const filter = this.strengthFilter;
+    // Always in answer order, so the numbers read alongside the answer.
+    const shown = turn.claims
+      .filter((c) => !filter || claimStrength(c.citations) === filter)
+      .sort((a, b) => (numbers.get(a.id) ?? 0) - (numbers.get(b.id) ?? 0));
+    const claims = filter ? `${shown.length} of ${plural(turn.claims.length, "claim")}` : plural(turn.claims.length, "claim");
+    const meta = [claims, plural(noteCount([turn]), "note"), ...(turn.scopePath ? [`in ${turn.scopePath}`] : [])];
     text.createDiv({ cls: "cited-section-meta", text: meta.join(" · ") });
 
     const body = section.createDiv({ cls: "cited-section-body" });
-    this.renderFilter(body, turn);
     const list = body.createDiv({ cls: "cited-claims" });
-    const numbers = claimNumbers(turn);
-    const strengths = new Map(turn.claims.map((c) => [c.id, claimStrength(c.citations)]));
-    // Always in answer order, so the numbers read alongside the answer.
-    const shown = turn.claims
-      .filter((c) => !this.strengthFilter || strengths.get(c.id) === this.strengthFilter)
-      .sort((a, b) => (numbers.get(a.id) ?? 0) - (numbers.get(b.id) ?? 0));
     for (const claim of shown) this.renderClaim(list, claim, numbers.get(claim.id) ?? 0);
     if (shown.length === 0 && this.strengthFilter) {
       list.createDiv({ cls: "cited-claims-empty", text: `No ${this.strengthFilter} claims in this answer.` });
@@ -148,10 +153,24 @@ export class CitedView extends ItemView {
     });
   }
 
-  /** "All 10 · ▂▄▆ Strong 3 · ▂▄ Moderate 1 · ▂ Weak 6": show one
-   *  strength only. */
-  private renderFilter(container: HTMLElement, turn: CitedAnswer): void {
-    const bar = container.createDiv({ cls: "cited-filter", attr: { role: "toolbar", "aria-label": "Filter claims by strength" } });
+  /** The panel's title, what the conversation's sources add up to, and
+   *  chips that show one strength only ("All 22 · Strong 9 · Weak 13"),
+   *  across every answer. */
+  private renderPanelHead(container: HTMLElement, turns: CitedAnswer[]): void {
+    const head = container.createDiv({ cls: "cited-panel-head" });
+    head.createDiv({ cls: "cited-panel-title", text: "Sources" });
+
+    const claims = turns.flatMap((t) => t.claims);
+    const scopes = new Set(turns.map((t) => t.scopePath));
+    const scope = scopes.size === 1 ? [...scopes][0] : null;
+    const summary = [
+      turns.length === 1 ? `${plural(claims.length, "claim")} from ${plural(noteCount(turns), "note")}` : `${plural(claims.length, "claim")} across ${turns.length} answers`,
+      ...(turns.length > 1 ? [plural(noteCount(turns), "note")] : []),
+      ...(scope ? [`in ${scope}`] : []),
+    ];
+    head.createDiv({ cls: "cited-panel-summary", text: summary.join(" · ") });
+
+    const bar = head.createDiv({ cls: "cited-filter", attr: { role: "toolbar", "aria-label": "Show claims of one strength" } });
     const chip = (label: string, count: number, value: ClaimStrength | null) => {
       const on = this.strengthFilter === value;
       const button = bar.createEl("button", { cls: "cited-filter-chip", attr: { type: "button", "aria-pressed": String(on) } });
@@ -163,10 +182,10 @@ export class CitedView extends ItemView {
         this.render();
       });
     };
-    chip("All", turn.claims.length, null);
+    chip("All", claims.length, null);
     for (const strength of STRENGTHS) {
-      const count = turn.claims.filter((c) => claimStrength(c.citations) === strength).length;
-      if (count) chip(STRENGTH_LABEL[strength], count, strength);
+      const count = claims.filter((c) => claimStrength(c.citations) === strength).length;
+      if (count || this.strengthFilter === strength) chip(STRENGTH_LABEL[strength], count, strength);
     }
   }
 
