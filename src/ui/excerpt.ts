@@ -1,5 +1,6 @@
 import { setIcon } from "obsidian";
 import { Citation } from "../model";
+import { excerptWindow } from "../util/excerptWindow";
 
 /** Inline markdown marks dropped from excerpt display. The excerpt is shown
  *  in pieces (before/highlight/after) so this must work on fragments: it
@@ -32,8 +33,7 @@ export function renderExcerpt(container: HTMLElement, citation: Citation, contex
   }
   const { from, to } = citation.location;
   const text = citation.sourceText;
-  const start = Math.max(0, from - context);
-  const end = Math.min(text.length, to + context);
+  const { start, end } = excerptWindow(text, from, to, context);
   const before = `${start > 0 ? "…" : ""}${dropMarks(text.slice(start, from))}`;
   const after = `${dropMarks(text.slice(to, end))}${end < text.length ? "…" : ""}`;
   if (before) el.appendText(before);

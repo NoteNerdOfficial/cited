@@ -8,22 +8,29 @@ This makes Cited a natural fit for **researchers** and anyone working out of a *
 
 ## Screenshots
 
-| Exported note (footnoted, with Sources) alongside the claim-grouped citations panel |
-| --- |
-| ![Exported note and citations panel](screenshots/citations-and-export.png) |
+An answer with its coverage strip, and the sources panel with one claim open at its passage (dark theme):
+
+![An answer in the chat panel and its claims in the sources panel](screenshots/answer-and-sources.png)
+
+The same answer exported to a note, with a footnote after each claim and a Sources section linking to each passage's heading (light theme):
+
+![The answer exported to a footnoted note, beside the sources panel](screenshots/exported-note.png)
+
+The vault in these screenshots is a made-up example: research notes for a fictional habit-tracking app.
 
 ## Features
 
 - **Two panels, one workflow**: a chat panel (ask questions, read answers) and a sources panel (browse citations), stacked in the right sidebar. Both follow your Obsidian theme, light or dark, with your accent colour and fonts.
-- **Claim-grouped citations, not a flat file list**: the sources panel is organized by *claim* (a specific assertion in the answer), since one claim can be backed by several files at once. Each claim expands to its contributing files, each with the cited passage highlighted in context.
+- **Claim-grouped citations, not a flat file list**: the sources panel is organized by *claim* (a specific assertion in the answer), since one claim can be backed by several files at once. Each claim expands to its contributing files, each with the cited passage highlighted in context (the leading context stops at the note's properties block, so YAML never shows).
 - **Numbered claims everywhere**: each sourced claim gets a number, shown as a marker after it in the answer, next to it in the sources panel, and as its footnote number on export.
 - **Hover to check a claim**: hovering (or focusing) a marker shows its sources and their passages in a card, without leaving the answer. From the keyboard, Enter or ↓ on a marker opens the card with focus inside and Esc closes it. Clicking a marker opens the claim in the sources panel; expanding a claim in the sources panel highlights it in the answer.
 - **See what's backed at a glance**: sourced text is underlined in the answer, and each answer opens with a verdict ("6 of 9 sentences sourced · 4 notes") that turns to the warning colour below 60%, over a strip with one segment per sentence, as wide as the sentence and coloured by how well it's backed (orange for unsourced). Hovering a segment points out its sentence; clicking it goes there, flashes it, and keeps it tinted (with its claim open in the sources panel) until something else is picked, the answer is clicked elsewhere, or Esc. The "3 unsourced" button tints the sentences nothing backs, and citations that didn't check out are called out underneath ("1 quote not found").
-- **Four kinds of citation, labelled honestly**. Each claim in the sources panel shows its strength, from its weakest citation, as signal bars with the reason: **Strong** (quoted), **Moderate** (paraphrased) or **Weak** (passage or quote not found), the same wording as the card a claim's marker shows on hover. The panel opens with a summary ("22 claims across 2 answers · 15 notes") and chips (All, Strong, Moderate, Weak, with counts) that show one strength only, in every answer; claims stay in answer order:
-  - `quoted`: the passage is in what Claude read, word for word (differences in whitespace or quote style are tolerated).
-  - `inferred`: a paraphrase of a passage that was found in what Claude read.
-  - `unlocated`: a paraphrase whose passage couldn't be found. Its excerpt is shown as Claude's wording, on a separate dashed surface.
-  - `quote not found`: Claude called it a quote, but it isn't in what Claude read. Check these before relying on them.
+- **Four kinds of citation, labelled honestly**:
+  - **quoted**: the passage is in what Claude read, word for word (differences in whitespace or quote style are tolerated).
+  - **paraphrased** (`inferred` in exported notes): a paraphrase of a passage that was found in what Claude read.
+  - **passage not found** (`unlocated`): a paraphrase whose passage couldn't be found. Its excerpt is shown as Claude's wording, on a separate dashed surface.
+  - **quote not found**: Claude called it a quote, but it isn't in what Claude read. Check these before relying on them.
+- **Claim strength at a glance**: each claim shows its strength, from its weakest citation, as signal bars with the reason: **Strong** ("quoted in 2 notes"), **Moderate** ("paraphrased from 1 note") or **Weak** ("passage not found in the note"). The hover card on a claim's marker uses the same wording. The sources panel opens with a title, a summary ("22 claims across 2 answers · 15 notes") and chips (All, Strong, Moderate, Weak, with counts) that show one strength only, in every answer; claims stay in answer order.
 - **Open at the passage**: clicking a source opens the note with the cited passage selected (or scrolled to, in reading view), and a PDF at the cited page. Cmd/Ctrl-click or the arrow button opens it in a new tab.
 - **Per-question folder scoping**: the folder button at the start of the question box narrows one question to a folder and its subfolders: the whole vault, the current note's folder, or any folder picked by name. `claude` is spawned with its working directory set to that folder, so Glob/Grep only search there, and any citation from outside the folder is dropped as a backstop. Each turn remembers its scope.
 - **Ask about a note or a selection**: "Ask about the current note", "Ask about the selection", or the file and editor context menus ("Ask Cited about this note / this folder / the selection") point the next question at that note or passage. It's handed to Claude up front and shown as a chip above the question box.
@@ -102,8 +109,8 @@ The build bundles `src/main.ts` into `main.js` with esbuild; `styles.css` is a p
 | `src/main.ts` | Plugin entry: lifecycle, commands, context menus, panel layout, running a question (pre-loading, excluded files, PDFs) |
 | `src/settings.ts` | Settings tab and settings type/defaults |
 | `src/model.ts` | Core types: `Citation`, `Claim`, `CitedAnswer`, `Conversation`, `QuestionContext` |
-| `src/views/ChatView.ts` | Chat panel: questions, streamed answers, markers, coverage line, search trail, composer |
-| `src/views/CitedView.ts` | Sources panel: claim-grouped, expandable citation list |
+| `src/views/ChatView.ts` | Chat panel: questions, streamed answers, markers, verdict and coverage strip, picked-sentence highlight, search steps, composer and folder menu |
+| `src/views/CitedView.ts` | Sources panel: title, summary, strength filter, claim-grouped citation list |
 | `src/state/ConversationStore.ts` | Live/archived conversations, persistence and migration, stop/retry, source change tracking |
 | `src/claude/claudeBin.ts` | Resolves the `claude` binary (login-shell `PATH` lookup + fallbacks) |
 | `src/claude/claudeProcess.ts` | Long-running `claude` process, the ready-process pool, stop, out-of-turns recovery |
@@ -117,13 +124,15 @@ The build bundles `src/main.ts` into `main.js` with esbuild; `styles.css` is a p
 | `src/citations/pdfText.ts` | PDF text extraction with Obsidian's bundled pdf.js |
 | `src/export/exportToNote.ts` | Export to a new note, copy with sources, insert at cursor |
 | `src/ui/ClaimPopover.ts` | Hover card for a claim marker |
-| `src/ui/excerpt.ts` | Excerpt, badge and icon-button rendering shared by the panels |
-| `src/ui/FolderSuggest.ts` | Folder autocomplete for the scope field |
+| `src/ui/excerpt.ts` | Excerpt and icon-button rendering shared by the panels |
+| `src/ui/strength.ts` | Claim strength (signal bars and reason) and per-source labels, shared by the sources panel and the hover card |
+| `src/ui/FolderPicker.ts` | Fuzzy folder picker behind the folder menu's "Choose a folder…" |
 | `src/modals/ConversationHistoryModal.ts` | Past conversations: search, reopen, delete |
 | `src/modals/ConfirmModal.ts` | Yes/no confirmation ahead of deletions |
 | `src/util/textMatch.ts` | Whitespace- and quote-tolerant text matching |
 | `src/util/excluded.ts` | Obsidian's "Excluded files" matching |
 | `src/util/stripMarkdown.ts` | Plain text from markdown, for display and matching |
+| `src/util/excerptWindow.ts` | How much context to show around a passage |
 | `test/` | Unit tests |
 
 ## License

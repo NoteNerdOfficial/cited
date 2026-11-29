@@ -780,6 +780,12 @@
   font-size: var(--font-ui-smaller);
 }
 
+/* Obsidian's status bar sits over the bottom of the right sidebar, where
+   it would cover the hint. */
+.mod-right-split .cited-composer-hint {
+  display: none;
+}
+
 /* ---- Hover card ---- */
 
 .cited-popover {

@@ -1744,6 +1744,24 @@ async function openCitation(app, citation, newLeaf = false) {
 
 // src/ui/excerpt.ts
 var import_obsidian2 = require("obsidian");
+
+// src/util/excerptWindow.ts
+function excerptWindow(text, from, to, context) {
+  let start = Math.max(0, from - context);
+  const before = text.slice(start, from);
+  const rule = /(?:^|\n)---[ \t]*(?:\n|$)/g;
+  let m;
+  let cut = -1;
+  while (m = rule.exec(before))
+    cut = m.index + m[0].length;
+  if (cut !== -1)
+    start += cut;
+  while (start < from && /\s/.test(text[start]))
+    start++;
+  return { start, end: Math.min(text.length, to + context) };
+}
+
+// src/ui/excerpt.ts
 function dropMarks(text) {
   return text.replace(/\[\[([^\]|]*)\|/g, "").replace(/\[\[|\]\]/g, "").replace(/\*\*|__|==|~~/g, "").replace(/^#{1,6}\s+/gm, "");
 }
@@ -1760,8 +1778,7 @@ function renderExcerpt(container, citation, context) {
   }
   const { from, to } = citation.location;
   const text = citation.sourceText;
-  const start = Math.max(0, from - context);
-  const end = Math.min(text.length, to + context);
+  const { start, end } = excerptWindow(text, from, to, context);
   const before = `${start > 0 ? "\u2026" : ""}${dropMarks(text.slice(start, from))}`;
   const after = `${dropMarks(text.slice(to, end))}${end < text.length ? "\u2026" : ""}`;
   if (before)

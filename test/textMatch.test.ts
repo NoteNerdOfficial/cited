@@ -1,3 +1,4 @@
+import { excerptWindow } from "../src/util/excerptWindow";
 import { describe, expect, it } from "vitest";
 import { looseIndexOf } from "../src/util/textMatch";
 import { stripMarkdown } from "../src/util/stripMarkdown";
@@ -50,5 +51,22 @@ describe("excludedMatcher", () => {
 
   it("treats a missing setting as nothing excluded", () => {
     expect(excludedMatcher(undefined)("a.md")).toBe(false);
+  });
+});
+
+describe("excerptWindow", () => {
+  const note = "---\ntype: interview\nparticipant: Theo\n---\n# Interview\n\nTheo found onboarding fine but long.";
+  const from = note.indexOf("Theo found");
+  const to = note.length;
+
+  it("stops the leading context at the end of the properties block", () => {
+    const { start } = excerptWindow(note, from, to, 160);
+    expect(note.slice(start, from)).toBe("# Interview\n\n");
+  });
+
+  it("keeps the full context when there is no rule in reach", () => {
+    const text = `${"a".repeat(300)}PASSAGE${"b".repeat(300)}`;
+    const from2 = text.indexOf("PASSAGE");
+    expect(excerptWindow(text, from2, from2 + 7, 100)).toEqual({ start: from2 - 100, end: from2 + 107 });
   });
 });
