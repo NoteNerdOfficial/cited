@@ -24,6 +24,8 @@ This makes Cited a natural fit for **researchers** and anyone working out of a *
 - **Conversation history** — start a new conversation any time; past ones are archived (up to 50, oldest dropped first past that) and reopenable from a history picker, resuming with the same underlying Claude session so follow-ups still have context. Individual conversations can be deleted one at a time from that picker, or all at once from Settings — both require confirmation, since neither has an undo path.
 - **Configurable search depth** — a settings slider bounds how many agentic search/read round trips (`claude`'s own `--max-turns`) one question is allowed, trading thoroughness on a large vault against latency/cost.
 - **Optional Claude Code auth token** — if questions hang or fail with a login error (some machines can't read Claude Code's normal Keychain login from a process Obsidian starts), run `claude setup-token` in a terminal and paste the token into Settings → Connection. A **Test** button checks the connection in place.
+- **Likely notes pre-loaded** — before Claude starts, Cited ranks your notes against the question (names, headings, tags and text, from Obsidian's own index) and hands the best few to Claude, whole or as their most relevant passages. Claude can often answer straight away without a single search, and still searches when they don't cover the question. Citations from them are checked against exactly the text Claude was given. On by default (Settings → Pre-load likely notes).
+- **Model and thinking effort** — choose Haiku, Sonnet (default) or Opus in Settings or straight from the chat panel, and how long the model thinks before answering (Settings → Thinking effort).
 - **Answers stream in** — your question shows up straight away, and the answer fills in below it as Claude writes it; the claim markers and sources attach once the citations block at the end arrives.
 - **Response timing** — turn on Settings → Show response timing to see under each answer where the time went (start-up, searching and number of turns, writing, sources, model). Every query's timings are also logged to the developer console.
 - **Live search progress** — while a question is running, a progress bar and status line ("Turn 3 of 8 — Reading note.md") update in real time as the `stream-json` transcript streams in, instead of a static "searching…" message with no sense of how long it'll take or whether it's stuck.
@@ -48,6 +50,8 @@ That transcript is parsed into a list of exactly which files were opened via `Re
 This guards *citations*, not the answer's prose as a whole — a sentence with no claim/citation attached at all can still appear in the answer text; it just won't be backed by anything in the sources panel, which is itself the signal that it's ungrounded.
 
 Follow-up questions pass `--resume <session_id>` (captured from the first turn's `system` init event) so the conversation carries real context across turns, not just repeated one-shot queries.
+
+Nothing under `.obsidian` (settings and plugin data, including Cited's own history) is ever a source: Claude is told to stay out of it, and any citation from there is dropped.
 
 Read-only by design: `--allowedTools` is scoped to `Read,Grep,Glob` and `Bash` is explicitly denied on top of that (belt-and-suspenders — an allowlist alone was observed letting a `Bash` call through in one edge case during manual testing). Cited never writes to your vault except when you explicitly click "Export to note".
 

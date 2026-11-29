@@ -8,6 +8,7 @@ import { ConversationHistoryModal } from "../modals/ConversationHistoryModal";
 import { FolderSuggest } from "../ui/FolderSuggest";
 import { errorMessage } from "../util/errors";
 import type CitedPlugin from "../main";
+import { MODEL_OPTIONS } from "../settings";
 
 export const CHAT_VIEW_TYPE = "cited-chat";
 
@@ -25,7 +26,12 @@ export function formatTimings(t: QueryTimings): string {
     .filter(Boolean)
     .join(" · ");
   const phases: string[] = [];
-  if (t.readyMs !== null) phases.push(`start-up ${seconds(t.readyMs)}`);
+  const retrievalMs = t.retrievalMs ?? 0;
+  if (t.prefetchedNotes !== undefined) {
+    const notes = t.prefetchedNotes === 1 ? "1 note" : `${t.prefetchedNotes} notes`;
+    phases.push(`pre-loaded ${notes} ${seconds(retrievalMs)}`);
+  }
+  if (t.readyMs !== null) phases.push(`start-up ${seconds(t.readyMs - retrievalMs)}`);
   if (t.readyMs !== null && t.answerStartMs !== null) {
     const turns = t.searchTurns === 1 ? "1 turn" : `${t.searchTurns} turns`;
     phases.push(`searching ${seconds(t.answerStartMs - t.readyMs)} (${turns})`);
@@ -292,6 +298,21 @@ export class ChatView extends ItemView {
       this.draftScopePath = scopeInput.value;
     });
     new FolderSuggest(this.app, scopeInput);
+
+    // Quick model switch: changes the same setting as Settings > Model, so
+    // it sticks for later questions too.
+    const modelSelect = scopeRow.createEl("select", { cls: "cited-chat-model-select dropdown", attr: { "aria-label": "Model" } });
+    const current = this.plugin.settings.model;
+    const options = current in MODEL_OPTIONS ? MODEL_OPTIONS : { ...MODEL_OPTIONS, [current]: current };
+    for (const [value, label] of Object.entries(options)) {
+      modelSelect.createEl("option", { value, text: label.split(":")[0] ?? label });
+    }
+    modelSelect.value = current;
+    modelSelect.disabled = loading;
+    modelSelect.addEventListener("change", () => {
+      this.plugin.settings.model = modelSelect.value;
+      void this.plugin.saveSettings();
+    });
 
     const row = container.createDiv({ cls: "cited-chat-input-row" });
     const input = row.createEl("textarea", {

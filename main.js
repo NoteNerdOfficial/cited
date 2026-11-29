@@ -234,7 +234,7 @@ function splitGrepResultByFile(resultText) {
   var _a, _b;
   const linesByFile = /* @__PURE__ */ new Map();
   for (const line of resultText.split("\n")) {
-    const match = line.match(/^(.+?):(\d+):(.*)$/);
+    const match = line.match(/^(.+?)[:-](\d+)[:-](.*)$/);
     if (!match)
       continue;
     const file = (_a = match[1]) == null ? void 0 : _a.replace(/^\.\//, "");
@@ -249,6 +249,24 @@ function splitGrepResultByFile(resultText) {
   for (const [file, lines] of linesByFile)
     byFile.set(file, lines.join("\n"));
   return byFile;
+}
+function singleFileTarget(vaultBasePath, cwd, target) {
+  const abs = path2.isAbsolute(target) ? target : path2.join(cwd, target);
+  try {
+    return (0, import_fs2.statSync)(abs).isFile() ? path2.relative(vaultBasePath, abs) : null;
+  } catch (e) {
+    return null;
+  }
+}
+function grepLinesWithoutFilename(resultText) {
+  var _a;
+  const lines = [];
+  for (const line of resultText.split("\n")) {
+    const match = line.match(/^\d+[:-](.*)$/);
+    if (match)
+      lines.push((_a = match[1]) != null ? _a : "");
+  }
+  return lines.join("\n");
 }
 function describeToolUse(block) {
   var _a;
@@ -294,7 +312,8 @@ function parseTranscript(lines, vaultBasePath, cwd, maxTurns) {
         const input = (_a = block.input) != null ? _a : {};
         const toolName = typeof block.name === "string" ? block.name : "unknown";
         const file = toolName === "Read" && typeof input.file_path === "string" ? toVaultRelative(vaultBasePath, cwd, input.file_path) : null;
-        pendingByToolUseId.set(block.id, { toolUseId: block.id, toolName, file });
+        const grepFile = toolName === "Grep" && typeof input.path === "string" ? singleFileTarget(vaultBasePath, cwd, input.path) : null;
+        pendingByToolUseId.set(block.id, { toolUseId: block.id, toolName, file, grepFile });
       }
     } else if (event.type === "user" && Array.isArray(message == null ? void 0 : message.content)) {
       for (const block of message.content) {
@@ -305,6 +324,12 @@ function parseTranscript(lines, vaultBasePath, cwd, maxTurns) {
           continue;
         const text = extractText(block.content);
         if (pending.toolName === "Grep") {
+          if (pending.grepFile) {
+            const matchedText = grepLinesWithoutFilename(text);
+            if (matchedText)
+              toolCalls.push({ toolUseId: pending.toolUseId, toolName: pending.toolName, file: pending.grepFile, resultText: matchedText });
+            continue;
+          }
           for (const [file, matchedText] of splitGrepResultByFile(text)) {
             const vaultRelFile = toVaultRelative(vaultBasePath, cwd, file);
             toolCalls.push({ toolUseId: pending.toolUseId, toolName: pending.toolName, file: vaultRelFile, resultText: matchedText });
@@ -336,7 +361,8 @@ function parseTranscript(lines, vaultBasePath, cwd, maxTurns) {
   }
   return { rawAnswer, toolCalls, sessionId, resultErrorInfo, apiMs };
 }
-async function runVaultQuery(claudeBin, vaultBasePath, prompt, maxTurns, scopePath, resumeSessionId, callbacks, authToken) {
+async function runVaultQuery(options) {
+  const { claudeBin, vaultBasePath, prompt, maxTurns, scopePath, resumeSessionId, callbacks, authToken, model: requestedModel, effort } = options;
   const startedAt = Date.now();
   const queryCwd = scopePath ? path2.join(vaultBasePath, scopePath) : vaultBasePath;
   if (scopePath && (!(0, import_fs2.existsSync)(queryCwd) || !(0, import_fs2.statSync)(queryCwd).isDirectory())) {
@@ -370,6 +396,10 @@ async function runVaultQuery(claudeBin, vaultBasePath, prompt, maxTurns, scopePa
     ];
     if (resumeSessionId)
       args.push("--resume", resumeSessionId);
+    if (requestedModel)
+      args.push("--model", requestedModel);
+    if (effort)
+      args.push("--effort", effort);
     const child = (0, import_child_process2.spawn)(claudeBin, args, {
       cwd: queryCwd,
       env,
@@ -521,12 +551,158 @@ async function testClaudeConnection(claudeBin, authToken) {
   });
 }
 
+// src/retrieval/rank.ts
+var DEFAULT_RANK_OPTIONS = { maxNotes: 5, maxTotalChars: 3e4, maxNoteChars: 12e3 };
+var PASSAGE_SEPARATOR = "\n[\u2026]\n";
+var STOPWORDS = new Set(
+  "the and for are but not you your yours with what when where which who whom why how this that these those there their them they then than was were has have had does did done its into from about over under again more most some such only own same very can will just should could would our ours out off all any both each few other also been being here her hers his him she shes himself herself itself myself yourself tell show give find say said says make made know think want need like get got use used using please vault note notes".split(" ")
+);
+function questionTerms(question) {
+  var _a;
+  const words = (_a = question.toLowerCase().match(/[\p{L}\p{N}]+/gu)) != null ? _a : [];
+  const terms = /* @__PURE__ */ new Set();
+  for (const word of words) {
+    if (word.length < 3 || STOPWORDS.has(word))
+      continue;
+    terms.add(stem(word));
+  }
+  return [...terms];
+}
+function stem(word) {
+  if (word.length > 4 && word.endsWith("ies"))
+    return word.slice(0, -3) + "y";
+  if (word.length > 4 && word.endsWith("es"))
+    return word.slice(0, -2);
+  if (word.length > 3 && word.endsWith("s") && !word.endsWith("ss"))
+    return word.slice(0, -1);
+  if (word.length > 5 && word.endsWith("ing"))
+    return word.slice(0, -3);
+  if (word.length > 4 && word.endsWith("ed"))
+    return word.slice(0, -2);
+  return word;
+}
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+function termPattern(term) {
+  return new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(term)}`, "giu");
+}
+function countMatches(text, pattern) {
+  pattern.lastIndex = 0;
+  let count = 0;
+  while (pattern.exec(text))
+    count++;
+  return count;
+}
+function rankNotes(notes, terms) {
+  if (terms.length === 0 || notes.length === 0)
+    return [];
+  const patterns = terms.map(termPattern);
+  const avgLength = notes.reduce((sum, n) => sum + n.content.length, 0) / notes.length || 1;
+  const perNote = notes.map((note) => {
+    const name = note.path.toLowerCase();
+    const headings = note.headings.join("\n");
+    const tags = note.tags.join(" ");
+    return patterns.map((pattern) => ({
+      tf: countMatches(note.content, pattern),
+      inName: countMatches(name, pattern) > 0,
+      inHeading: countMatches(headings, pattern) > 0,
+      inTag: countMatches(tags, pattern) > 0
+    }));
+  });
+  const docFreq = terms.map((_, i) => perNote.filter((hits) => hits[i].tf > 0 || hits[i].inName).length);
+  const k1 = 1.2;
+  const b = 0.75;
+  const scored = notes.map((note, n) => {
+    const lengthNorm = 1 - b + b * note.content.length / avgLength;
+    let score = 0;
+    perNote[n].forEach((hit, i) => {
+      const idf = Math.log(1 + (notes.length - docFreq[i] + 0.5) / (docFreq[i] + 0.5));
+      const body = hit.tf * (k1 + 1) / (hit.tf + k1 * lengthNorm);
+      score += idf * (body + (hit.inName ? 3 : 0) + (hit.inHeading ? 1.5 : 0) + (hit.inTag ? 1.5 : 0));
+    });
+    return { note, score };
+  });
+  return scored.filter((s) => s.score > 0).sort((a, b2) => b2.score - a.score);
+}
+function selectPassages(content, terms, maxChars) {
+  if (content.length <= maxChars)
+    return { text: content, partial: false };
+  const lines = content.split("\n");
+  const patterns = terms.map(termPattern);
+  const radius = 4;
+  const windows = [];
+  lines.forEach((line, i) => {
+    const hits = patterns.reduce((sum, p) => sum + (countMatches(line, p) > 0 ? 1 : 0), 0);
+    if (hits === 0)
+      return;
+    windows.push({ from: Math.max(0, i - radius), to: Math.min(lines.length - 1, i + radius), score: hits });
+  });
+  windows.sort((a, b) => a.from - b.from);
+  const merged = [];
+  for (const w of windows) {
+    const last = merged[merged.length - 1];
+    if (last && w.from <= last.to + 1) {
+      last.to = Math.max(last.to, w.to);
+      last.score += w.score;
+    } else {
+      merged.push({ ...w });
+    }
+  }
+  const chosen = [];
+  let used = 0;
+  for (const w of [...merged].sort((a, b) => b.score - a.score)) {
+    const size = lines.slice(w.from, w.to + 1).join("\n").length + PASSAGE_SEPARATOR.length;
+    if (used + size > maxChars)
+      continue;
+    chosen.push(w);
+    used += size;
+  }
+  if (chosen.length === 0)
+    return { text: content.slice(0, maxChars), partial: true };
+  chosen.sort((a, b) => a.from - b.from);
+  return { text: chosen.map((w) => lines.slice(w.from, w.to + 1).join("\n")).join(PASSAGE_SEPARATOR), partial: true };
+}
+function pickNotes(notes, question, options = DEFAULT_RANK_OPTIONS) {
+  var _a, _b;
+  const terms = questionTerms(question);
+  const ranked = rankNotes(notes, terms);
+  const top = (_b = (_a = ranked[0]) == null ? void 0 : _a.score) != null ? _b : 0;
+  const picked = [];
+  let used = 0;
+  for (const { note, score } of ranked) {
+    if (picked.length >= options.maxNotes)
+      break;
+    if (score < top * 0.25)
+      break;
+    const budget = Math.min(options.maxNoteChars, options.maxTotalChars - used);
+    if (budget < 500)
+      break;
+    const { text, partial } = selectPassages(note.content, terms, budget);
+    picked.push({ path: note.path, text, partial });
+    used += text.length;
+  }
+  return picked;
+}
+
 // src/claude/parseAnswer.ts
-function buildVaultQuestionPrompt(question, scopePath) {
+function prefetchedNotesSection(notes) {
+  if (notes.length === 0)
+    return "";
+  const blocks = notes.map((note) => `<note path="${note.path}"${note.partial ? ' excerpt="most relevant passages only"' : ""}>
+${note.text}
+</note>`).join("\n\n");
+  return `
+
+These notes look most relevant and are already loaded for you below (paths are vault-relative; long notes show only their most relevant passages, separated by [\u2026]). They were picked by keyword match, so they may be off-topic or incomplete. If they fully answer the question, answer straight away without using any tools. If they don't, search the vault with Read/Grep/Glob as usual for what's missing -- for example the rest of a note shown in part, or notes that use different words for the same thing.
+
+${blocks}`;
+}
+function buildVaultQuestionPrompt(question, scopePath, notes = []) {
   const scopeInstruction = scopePath ? `
 
 Your search is already restricted to the "${scopePath}" folder -- that's your current working directory, so Glob/Grep with no path argument only look inside it. Don't pass an absolute path or ".." to search outside it.` : "";
-  return `You are answering a question about the user's Obsidian vault (the current working directory). Use the Read, Grep, and Glob tools to search the vault and find the actual notes that answer the question -- don't answer from general knowledge alone if the vault has relevant notes; search first.${scopeInstruction}
+  return `You are answering a question about the user's Obsidian vault (the current working directory). Use the Read, Grep, and Glob tools to search the vault and find the actual notes that answer the question -- don't answer from general knowledge alone if the vault has relevant notes. Never search or cite anything inside the .obsidian folder: it holds app settings and plugin data, not the user's notes.${scopeInstruction}${prefetchedNotesSection(notes)}
 
 Question: ${question}
 
@@ -542,15 +718,15 @@ Once you're confident, reply in exactly two parts, in this order:
     {
       "text": "<a specific claim or sentence, copied verbatim/word-for-word from your answer above -- must be an exact substring of the answer, not a paraphrase of it>",
       "citations": [
-        { "file": "<vault-relative path you actually opened with Read or matched with Grep>", "excerpt": "<the specific text from that file supporting this claim>", "type": "quote" or "inferred" }
+        { "file": "<vault-relative path of a note loaded above, or one you opened with Read or matched with Grep>", "excerpt": "<the specific text from that file supporting this claim>", "type": "quote" or "inferred" }
       ]
     }
   ]
 }
 
-"quote" means the excerpt is copied verbatim from the file. "inferred" means you synthesized or paraphrased across the passage rather than quoting it -- the excerpt should still be the specific passage you drew on, just not necessarily an exact substring. Each claim's own "text" field must always be an exact substring of the answer though, regardless of the citation type -- this is what lets the app link a claim back to the right spot in your answer, so never summarize or reword it there.
+Keep each excerpt to the shortest passage that supports the claim -- usually one sentence or line, never a whole paragraph -- and don't repeat the same excerpt across claims. "quote" means the excerpt is copied verbatim from the file. "inferred" means you synthesized or paraphrased across the passage rather than quoting it -- the excerpt should still be the specific passage you drew on, just not necessarily an exact substring. Each claim's own "text" field must always be an exact substring of the answer though, regardless of the citation type -- this is what lets the app link a claim back to the right spot in your answer, so never summarize or reword it there.
 
-Every "file" must be a file you actually opened with Read or matched with Grep during this turn -- never cite a file you didn't look at. If part of your answer isn't backed by a specific vault file, just omit citations for that claim (or omit the claim from the list entirely) rather than inventing one. If nothing in the vault is relevant, say so in the answer and return an empty claims array.`;
+Every "file" must be one of the notes loaded above or a file you actually opened with Read or matched with Grep during this turn -- never cite a file you didn't look at. For a note loaded above, the excerpt must come from the text shown for it. If part of your answer isn't backed by a specific vault file, just omit citations for that claim (or omit the claim from the list entirely) rather than inventing one. If nothing in the vault is relevant, say so in the answer and return an empty claims array.`;
 }
 function parseJsonLoose(text) {
   try {
@@ -1087,7 +1263,7 @@ var CitedView = class extends import_obsidian.ItemView {
 };
 
 // src/views/ChatView.ts
-var import_obsidian6 = require("obsidian");
+var import_obsidian7 = require("obsidian");
 
 // src/citations/markers.ts
 function findClaimSpans(text, claims) {
@@ -1352,6 +1528,154 @@ var FolderSuggest = class extends import_obsidian5.AbstractInputSuggest {
   }
 };
 
+// src/settings.ts
+var import_obsidian6 = require("obsidian");
+var MODEL_OPTIONS = {
+  haiku: "Haiku: fastest",
+  sonnet: "Sonnet: balanced",
+  opus: "Opus: most thorough",
+  "": "Claude CLI default"
+};
+var EFFORT_OPTIONS = {
+  "": "Model default",
+  low: "Low: answers soonest",
+  medium: "Medium",
+  high: "High: thinks longest"
+};
+var DEFAULT_SETTINGS = {
+  maxTurns: 20,
+  citationsFolder: "Citations",
+  openChatOnLaunch: true,
+  openSourcesOnLaunch: true,
+  claudeAuthToken: "",
+  showTimings: false,
+  model: "sonnet",
+  effort: "",
+  preloadNotes: true
+};
+var MIN_MAX_TURNS = 1;
+var MAX_MAX_TURNS = 30;
+var CitedSettingTab = class extends import_obsidian6.PluginSettingTab {
+  constructor(app, plugin) {
+    super(app, plugin);
+    this.plugin = plugin;
+  }
+  display() {
+    const { containerEl } = this;
+    containerEl.empty();
+    new import_obsidian6.Setting(containerEl).setName("Max search turns per question").setDesc(
+      `How many agentic search/read round trips (claude's own --max-turns) a single question is allowed before it has to answer with whatever it's found so far (${MIN_MAX_TURNS}-${MAX_MAX_TURNS}). Higher allows more thorough searches of a large vault at the cost of slower, more expensive queries.`
+    ).addSlider(
+      (slider) => slider.setLimits(MIN_MAX_TURNS, MAX_MAX_TURNS, 1).setValue(this.plugin.settings.maxTurns).onChange(async (value) => {
+        this.plugin.settings.maxTurns = value;
+        await this.plugin.saveSettings();
+      })
+    );
+    new import_obsidian6.Setting(containerEl).setName("Citations export folder").setDesc(`Vault folder "Export to note" saves into (created automatically if it doesn't exist yet). Leave blank for the vault root.`).addText(
+      (text) => text.setPlaceholder("e.g. Citations").setValue(this.plugin.settings.citationsFolder).onChange(async (value) => {
+        this.plugin.settings.citationsFolder = value.trim();
+        await this.plugin.saveSettings();
+      })
+    );
+    new import_obsidian6.Setting(containerEl).setName("Model").setDesc(
+      "Which Claude model answers. Haiku is quickest but sloppier about quoting your notes word for word; Opus is the most careful but slowest; Sonnet is usually the best balance. Citations are checked against your notes whichever you pick. Also switchable from the chat panel."
+    ).addDropdown(
+      (dropdown) => dropdown.addOptions(MODEL_OPTIONS).setValue(this.plugin.settings.model).onChange(async (value) => {
+        this.plugin.settings.model = value;
+        await this.plugin.saveSettings();
+        this.plugin.conversationStore.refresh();
+      })
+    );
+    new import_obsidian6.Setting(containerEl).setName("Thinking effort").setDesc("How long the model thinks before searching and answering. Lower answers sooner; higher can help with questions that need several notes pieced together.").addDropdown(
+      (dropdown) => dropdown.addOptions(EFFORT_OPTIONS).setValue(this.plugin.settings.effort).onChange(async (value) => {
+        this.plugin.settings.effort = value;
+        await this.plugin.saveSettings();
+      })
+    );
+    new import_obsidian6.Setting(containerEl).setName("Pre-load likely notes").setDesc(
+      "Before Claude starts, Cited finds the notes that best match your question and hands them over, so Claude can often answer without searching at all. Claude still searches when they don't cover the question."
+    ).addToggle(
+      (toggle) => toggle.setValue(this.plugin.settings.preloadNotes).onChange(async (value) => {
+        this.plugin.settings.preloadNotes = value;
+        await this.plugin.saveSettings();
+      })
+    );
+    new import_obsidian6.Setting(containerEl).setName("Show response timing").setDesc("Show under each answer how long it took and where the time went: starting Claude, searching, writing the answer, and attaching sources.").addToggle(
+      (toggle) => toggle.setValue(this.plugin.settings.showTimings).onChange(async (value) => {
+        this.plugin.settings.showTimings = value;
+        await this.plugin.saveSettings();
+        this.plugin.conversationStore.refresh();
+      })
+    );
+    new import_obsidian6.Setting(containerEl).setName("Open on launch").setHeading();
+    new import_obsidian6.Setting(containerEl).setName("Open chat panel on launch").setDesc("Automatically open the Cited chat panel when Obsidian starts.").addToggle(
+      (toggle) => toggle.setValue(this.plugin.settings.openChatOnLaunch).onChange(async (value) => {
+        this.plugin.settings.openChatOnLaunch = value;
+        await this.plugin.saveSettings();
+      })
+    );
+    new import_obsidian6.Setting(containerEl).setName("Open sources panel on launch").setDesc("Automatically open the Cited sources (citations) panel when Obsidian starts.").addToggle(
+      (toggle) => toggle.setValue(this.plugin.settings.openSourcesOnLaunch).onChange(async (value) => {
+        this.plugin.settings.openSourcesOnLaunch = value;
+        await this.plugin.saveSettings();
+      })
+    );
+    new import_obsidian6.Setting(containerEl).setName("Connection").setHeading();
+    this.displayClaudeAuthTokenSetting(containerEl);
+    new import_obsidian6.Setting(containerEl).setName("History").setHeading();
+    new import_obsidian6.Setting(containerEl).setName("Clear conversation history").setDesc(
+      "Permanently deletes every archived conversation (up to 50 are kept). Your current, active conversation is not affected. This can't be undone -- individual conversations can also be deleted one at a time from the History picker in the chat panel."
+    ).addButton(
+      (button) => button.setButtonText("Clear history").setWarning().onClick(async () => {
+        const confirmed = await ConfirmModal.confirm(
+          this.app,
+          "Clear conversation history?",
+          "This permanently deletes every archived conversation. This can't be undone.",
+          "Clear history"
+        );
+        if (!confirmed)
+          return;
+        await this.plugin.conversationStore.clearHistory();
+        new import_obsidian6.Notice("Cited: conversation history cleared.");
+      })
+    );
+  }
+  /** Status line lives in its own element so Test doesn't need a full
+   *  display() re-render (which would drop input focus). */
+  displayClaudeAuthTokenSetting(containerEl) {
+    let statusEl;
+    const setting = new import_obsidian6.Setting(containerEl).setName("Claude Code auth token").setDesc(
+      `Only needed if questions hang or fail with a login error -- common on managed work computers, where a background process started by Obsidian can't read Claude Code's normal Keychain login. Run "claude setup-token" in a regular terminal and paste the result here. Leave blank to use your regular Claude Code login. Stored as plain text in this vault's plugin data.`
+    ).addText((text) => {
+      text.inputEl.type = "password";
+      text.setPlaceholder("sk-ant-oat01-\u2026").setValue(this.plugin.settings.claudeAuthToken).onChange(async (value) => {
+        this.plugin.settings.claudeAuthToken = value.trim();
+        await this.plugin.saveSettings();
+        statusEl.empty();
+        statusEl.removeClass("is-success", "is-error");
+      });
+    }).addButton(
+      (button) => button.setButtonText("Test").onClick(async () => {
+        button.setDisabled(true);
+        statusEl.removeClass("is-success", "is-error");
+        statusEl.setText("Testing\u2026");
+        try {
+          const claudeBin = await this.plugin.getClaudeBin();
+          await testClaudeConnection(claudeBin, this.plugin.settings.claudeAuthToken || void 0);
+          statusEl.setText("Connected -- Cited can reach Claude.");
+          statusEl.addClass("is-success");
+        } catch (err) {
+          statusEl.setText(`Failed: ${errorMessage(err)}`);
+          statusEl.addClass("is-error");
+        } finally {
+          button.setDisabled(false);
+        }
+      })
+    );
+    statusEl = setting.descEl.createDiv({ cls: "cited-setting-status" });
+  }
+};
+
 // src/views/ChatView.ts
 var CHAT_VIEW_TYPE = "cited-chat";
 var LIVE_RENDER_MS = 80;
@@ -1359,10 +1683,16 @@ function seconds(ms) {
   return `${(ms / 1e3).toFixed(1)}s`;
 }
 function formatTimings(t) {
+  var _a;
   const head = [t.answerStartMs !== null ? `First text ${seconds(t.answerStartMs)}` : null, `total ${seconds(t.totalMs)}`].filter(Boolean).join(" \xB7 ");
   const phases = [];
+  const retrievalMs = (_a = t.retrievalMs) != null ? _a : 0;
+  if (t.prefetchedNotes !== void 0) {
+    const notes = t.prefetchedNotes === 1 ? "1 note" : `${t.prefetchedNotes} notes`;
+    phases.push(`pre-loaded ${notes} ${seconds(retrievalMs)}`);
+  }
   if (t.readyMs !== null)
-    phases.push(`start-up ${seconds(t.readyMs)}`);
+    phases.push(`start-up ${seconds(t.readyMs - retrievalMs)}`);
   if (t.readyMs !== null && t.answerStartMs !== null) {
     const turns = t.searchTurns === 1 ? "1 turn" : `${t.searchTurns} turns`;
     phases.push(`searching ${seconds(t.answerStartMs - t.readyMs)} (${turns})`);
@@ -1375,7 +1705,7 @@ function formatTimings(t) {
     phases.push(t.model);
   return phases.length ? `${head} \u2014 ${phases.join(" \xB7 ")}` : head;
 }
-var ChatView = class extends import_obsidian6.ItemView {
+var ChatView = class extends import_obsidian7.ItemView {
   constructor(leaf, plugin) {
     super(leaf);
     this.plugin = plugin;
@@ -1525,10 +1855,10 @@ var ChatView = class extends import_obsidian6.ItemView {
       return;
     this.liveRenderedText = text;
     const seq = ++this.liveRenderSeq;
-    const component = new import_obsidian6.Component();
+    const component = new import_obsidian7.Component();
     this.addChild(component);
     const staging = createDiv();
-    await import_obsidian6.MarkdownRenderer.render(this.app, text, staging, "", component);
+    await import_obsidian7.MarkdownRenderer.render(this.app, text, staging, "", component);
     if (seq !== this.liveRenderSeq || el !== this.liveAnswerEl) {
       this.removeChild(component);
       return;
@@ -1561,7 +1891,7 @@ var ChatView = class extends import_obsidian6.ItemView {
     }
     turnEl.createDiv({ cls: "cited-turn-question", text: turn.question });
     const answerEl = turnEl.createDiv({ cls: "cited-turn-answer" });
-    void import_obsidian6.MarkdownRenderer.render(this.app, turn.answer, answerEl, "", this).then(() => {
+    void import_obsidian7.MarkdownRenderer.render(this.app, turn.answer, answerEl, "", this).then(() => {
       insertDomMarkers(answerEl, turn.claims, (claimId) => this.plugin.conversationStore.focusClaim(claimId));
     });
     if (this.plugin.settings.showTimings && turn.timings) {
@@ -1571,12 +1901,13 @@ var ChatView = class extends import_obsidian6.ItemView {
       const actions = turnEl.createDiv({ cls: "cited-turn-actions" });
       actions.createEl("button", { text: "Export to note", cls: "cited-btn-accent" }).addEventListener("click", () => {
         void exportAnswerToNote(this.app, turn, this.plugin.settings.citationsFolder).catch((err) => {
-          new import_obsidian6.Notice(`Cited: export failed: ${errorMessage(err)}`);
+          new import_obsidian7.Notice(`Cited: export failed: ${errorMessage(err)}`);
         });
       });
     }
   }
   renderInputRow(container, loading) {
+    var _a;
     const scopeRow = container.createDiv({ cls: "cited-chat-scope-row" });
     scopeRow.createSpan({ cls: "cited-chat-scope-label", text: "Search in" });
     const scopeInput = scopeRow.createEl("input", {
@@ -1589,6 +1920,18 @@ var ChatView = class extends import_obsidian6.ItemView {
       this.draftScopePath = scopeInput.value;
     });
     new FolderSuggest(this.app, scopeInput);
+    const modelSelect = scopeRow.createEl("select", { cls: "cited-chat-model-select dropdown", attr: { "aria-label": "Model" } });
+    const current = this.plugin.settings.model;
+    const options = current in MODEL_OPTIONS ? MODEL_OPTIONS : { ...MODEL_OPTIONS, [current]: current };
+    for (const [value, label] of Object.entries(options)) {
+      modelSelect.createEl("option", { value, text: (_a = label.split(":")[0]) != null ? _a : label });
+    }
+    modelSelect.value = current;
+    modelSelect.disabled = loading;
+    modelSelect.addEventListener("change", () => {
+      this.plugin.settings.model = modelSelect.value;
+      void this.plugin.saveSettings();
+    });
     const row = container.createDiv({ cls: "cited-chat-input-row" });
     const input = row.createEl("textarea", {
       cls: "cited-chat-input",
@@ -1632,117 +1975,9 @@ var ChatView = class extends import_obsidian6.ItemView {
   }
 };
 
-// src/settings.ts
-var import_obsidian7 = require("obsidian");
-var DEFAULT_SETTINGS = {
-  maxTurns: 20,
-  citationsFolder: "Citations",
-  openChatOnLaunch: true,
-  openSourcesOnLaunch: true,
-  claudeAuthToken: "",
-  showTimings: false
-};
-var MIN_MAX_TURNS = 1;
-var MAX_MAX_TURNS = 30;
-var CitedSettingTab = class extends import_obsidian7.PluginSettingTab {
-  constructor(app, plugin) {
-    super(app, plugin);
-    this.plugin = plugin;
-  }
-  display() {
-    const { containerEl } = this;
-    containerEl.empty();
-    new import_obsidian7.Setting(containerEl).setName("Max search turns per question").setDesc(
-      `How many agentic search/read round trips (claude's own --max-turns) a single question is allowed before it has to answer with whatever it's found so far (${MIN_MAX_TURNS}-${MAX_MAX_TURNS}). Higher allows more thorough searches of a large vault at the cost of slower, more expensive queries.`
-    ).addSlider(
-      (slider) => slider.setLimits(MIN_MAX_TURNS, MAX_MAX_TURNS, 1).setValue(this.plugin.settings.maxTurns).onChange(async (value) => {
-        this.plugin.settings.maxTurns = value;
-        await this.plugin.saveSettings();
-      })
-    );
-    new import_obsidian7.Setting(containerEl).setName("Citations export folder").setDesc(`Vault folder "Export to note" saves into (created automatically if it doesn't exist yet). Leave blank for the vault root.`).addText(
-      (text) => text.setPlaceholder("e.g. Citations").setValue(this.plugin.settings.citationsFolder).onChange(async (value) => {
-        this.plugin.settings.citationsFolder = value.trim();
-        await this.plugin.saveSettings();
-      })
-    );
-    new import_obsidian7.Setting(containerEl).setName("Show response timing").setDesc("Show under each answer how long it took and where the time went: starting Claude, searching, writing the answer, and attaching sources.").addToggle(
-      (toggle) => toggle.setValue(this.plugin.settings.showTimings).onChange(async (value) => {
-        this.plugin.settings.showTimings = value;
-        await this.plugin.saveSettings();
-        this.plugin.conversationStore.refresh();
-      })
-    );
-    new import_obsidian7.Setting(containerEl).setName("Open on launch").setHeading();
-    new import_obsidian7.Setting(containerEl).setName("Open chat panel on launch").setDesc("Automatically open the Cited chat panel when Obsidian starts.").addToggle(
-      (toggle) => toggle.setValue(this.plugin.settings.openChatOnLaunch).onChange(async (value) => {
-        this.plugin.settings.openChatOnLaunch = value;
-        await this.plugin.saveSettings();
-      })
-    );
-    new import_obsidian7.Setting(containerEl).setName("Open sources panel on launch").setDesc("Automatically open the Cited sources (citations) panel when Obsidian starts.").addToggle(
-      (toggle) => toggle.setValue(this.plugin.settings.openSourcesOnLaunch).onChange(async (value) => {
-        this.plugin.settings.openSourcesOnLaunch = value;
-        await this.plugin.saveSettings();
-      })
-    );
-    new import_obsidian7.Setting(containerEl).setName("Connection").setHeading();
-    this.displayClaudeAuthTokenSetting(containerEl);
-    new import_obsidian7.Setting(containerEl).setName("History").setHeading();
-    new import_obsidian7.Setting(containerEl).setName("Clear conversation history").setDesc(
-      "Permanently deletes every archived conversation (up to 50 are kept). Your current, active conversation is not affected. This can't be undone -- individual conversations can also be deleted one at a time from the History picker in the chat panel."
-    ).addButton(
-      (button) => button.setButtonText("Clear history").setWarning().onClick(async () => {
-        const confirmed = await ConfirmModal.confirm(
-          this.app,
-          "Clear conversation history?",
-          "This permanently deletes every archived conversation. This can't be undone.",
-          "Clear history"
-        );
-        if (!confirmed)
-          return;
-        await this.plugin.conversationStore.clearHistory();
-        new import_obsidian7.Notice("Cited: conversation history cleared.");
-      })
-    );
-  }
-  /** Status line lives in its own element so Test doesn't need a full
-   *  display() re-render (which would drop input focus). */
-  displayClaudeAuthTokenSetting(containerEl) {
-    let statusEl;
-    const setting = new import_obsidian7.Setting(containerEl).setName("Claude Code auth token").setDesc(
-      `Only needed if questions hang or fail with a login error -- common on managed work computers, where a background process started by Obsidian can't read Claude Code's normal Keychain login. Run "claude setup-token" in a regular terminal and paste the result here. Leave blank to use your regular Claude Code login. Stored as plain text in this vault's plugin data.`
-    ).addText((text) => {
-      text.inputEl.type = "password";
-      text.setPlaceholder("sk-ant-oat01-\u2026").setValue(this.plugin.settings.claudeAuthToken).onChange(async (value) => {
-        this.plugin.settings.claudeAuthToken = value.trim();
-        await this.plugin.saveSettings();
-        statusEl.empty();
-        statusEl.removeClass("is-success", "is-error");
-      });
-    }).addButton(
-      (button) => button.setButtonText("Test").onClick(async () => {
-        button.setDisabled(true);
-        statusEl.removeClass("is-success", "is-error");
-        statusEl.setText("Testing\u2026");
-        try {
-          const claudeBin = await this.plugin.getClaudeBin();
-          await testClaudeConnection(claudeBin, this.plugin.settings.claudeAuthToken || void 0);
-          statusEl.setText("Connected -- Cited can reach Claude.");
-          statusEl.addClass("is-success");
-        } catch (err) {
-          statusEl.setText(`Failed: ${errorMessage(err)}`);
-          statusEl.addClass("is-error");
-        } finally {
-          button.setDisabled(false);
-        }
-      })
-    );
-    statusEl = setting.descEl.createDiv({ cls: "cited-setting-status" });
-  }
-};
-
 // src/main.ts
+var LARGE_VAULT_NOTES = 3e3;
+var LARGE_VAULT_READ_LIMIT = 300;
 var CitedPlugin = class extends import_obsidian8.Plugin {
   constructor() {
     super(...arguments);
@@ -1797,8 +2032,69 @@ var CitedPlugin = class extends import_obsidian8.Plugin {
   }
   async runQuery(question, resumeSessionId, scopePath, callbacks) {
     const claudeBin = await this.getClaudeBin();
-    const prompt = buildVaultQuestionPrompt(question, scopePath);
-    return runVaultQuery(claudeBin, this.getVaultBasePath(), prompt, this.settings.maxTurns, scopePath, resumeSessionId, callbacks, this.settings.claudeAuthToken || void 0);
+    const retrievalStartedAt = Date.now();
+    const notes = this.settings.preloadNotes ? await this.findLikelyNotes(question, scopePath) : [];
+    const retrievalMs = Date.now() - retrievalStartedAt;
+    const result = await runVaultQuery({
+      claudeBin,
+      vaultBasePath: this.getVaultBasePath(),
+      prompt: buildVaultQuestionPrompt(question, scopePath, notes),
+      maxTurns: this.settings.maxTurns,
+      scopePath,
+      resumeSessionId,
+      callbacks,
+      authToken: this.settings.claudeAuthToken || void 0,
+      model: this.settings.model || void 0,
+      effort: this.settings.effort || void 0
+    });
+    const configPrefix = `${this.app.vault.configDir}/`;
+    const toolCalls = [
+      ...notes.map((note) => ({ toolUseId: "prefetch", toolName: "Prefetch", file: note.path, resultText: note.text })),
+      ...result.toolCalls.filter((call) => !call.file || !call.file.startsWith(configPrefix))
+    ];
+    const shift = (ms) => ms === null ? null : ms + retrievalMs;
+    const t = result.timings;
+    const timings = {
+      ...t,
+      totalMs: t.totalMs + retrievalMs,
+      readyMs: shift(t.readyMs),
+      answerStartMs: shift(t.answerStartMs),
+      citationsStartMs: shift(t.citationsStartMs),
+      retrievalMs,
+      prefetchedNotes: notes.length
+    };
+    console.log("[Cited] pre-loaded notes", notes.map((n) => `${n.path}${n.partial ? " (passages)" : ""}`), `${retrievalMs}ms`);
+    return { ...result, toolCalls, timings };
+  }
+  /** The notes most likely to answer `question`, inside `scopePath` if
+   *  set, from Obsidian's own file list and metadata cache. A failure here
+   *  only costs the head start, so it falls back to no notes. */
+  async findLikelyNotes(question, scopePath) {
+    try {
+      const prefix = scopePath ? `${scopePath.replace(/\/+$/, "")}/` : null;
+      let files = this.app.vault.getMarkdownFiles().filter((file) => !prefix || file.path.startsWith(prefix));
+      const metadataOnly = (file) => {
+        var _a, _b, _c;
+        const cache = this.app.metadataCache.getFileCache(file);
+        return {
+          path: file.path,
+          content: "",
+          headings: (_b = (_a = cache == null ? void 0 : cache.headings) == null ? void 0 : _a.map((h) => h.heading)) != null ? _b : [],
+          tags: (_c = cache && (0, import_obsidian8.getAllTags)(cache)) != null ? _c : []
+        };
+      };
+      if (files.length > LARGE_VAULT_NOTES) {
+        const byPath = new Map(files.map((f) => [f.path, f]));
+        files = rankNotes(files.map(metadataOnly), questionTerms(question)).slice(0, LARGE_VAULT_READ_LIMIT).map((s) => byPath.get(s.note.path)).filter(Boolean);
+      }
+      const notes = await Promise.all(
+        files.map(async (file) => ({ ...metadataOnly(file), content: await this.app.vault.cachedRead(file) }))
+      );
+      return pickNotes(notes, question);
+    } catch (err) {
+      console.warn("[Cited] couldn't pre-load notes", err);
+      return [];
+    }
   }
   statMtime(vaultRelativePath) {
     const file = this.app.vault.getAbstractFileByPath(vaultRelativePath);

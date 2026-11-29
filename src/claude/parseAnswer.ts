@@ -1,8 +1,20 @@
 import { Citation, CitationType, CitedAnswer, Claim } from "../model";
 import { ToolCallRecord } from "./queryVault";
 import { CITATIONS_DELIMITER } from "./streamText";
+import type { PrefetchedNote } from "../retrieval/rank";
 
-export function buildVaultQuestionPrompt(question: string, scopePath: string | null): string {
+/** The notes Cited found itself before starting Claude (see
+ *  retrieval/rank.ts), inlined so Claude can often answer without a single
+ *  tool call. */
+function prefetchedNotesSection(notes: PrefetchedNote[]): string {
+  if (notes.length === 0) return "";
+  const blocks = notes
+    .map((note) => `<note path="${note.path}"${note.partial ? ' excerpt="most relevant passages only"' : ""}>\n${note.text}\n</note>`)
+    .join("\n\n");
+  return `\n\nThese notes look most relevant and are already loaded for you below (paths are vault-relative; long notes show only their most relevant passages, separated by […]). They were picked by keyword match, so they may be off-topic or incomplete. If they fully answer the question, answer straight away without using any tools. If they don't, search the vault with Read/Grep/Glob as usual for what's missing -- for example the rest of a note shown in part, or notes that use different words for the same thing.\n\n${blocks}`;
+}
+
+export function buildVaultQuestionPrompt(question: string, scopePath: string | null, notes: PrefetchedNote[] = []): string {
   // Real scoping is enforced by spawning claude with its cwd set to
   // scopePath (see queryVault.ts's runVaultQuery) -- Glob/Grep with no path
   // argument already only search there, so this is just orientation for
@@ -13,7 +25,7 @@ export function buildVaultQuestionPrompt(question: string, scopePath: string | n
     ? `\n\nYour search is already restricted to the "${scopePath}" folder -- that's your current working directory, so Glob/Grep with no path argument only look inside it. Don't pass an absolute path or ".." to search outside it.`
     : "";
 
-  return `You are answering a question about the user's Obsidian vault (the current working directory). Use the Read, Grep, and Glob tools to search the vault and find the actual notes that answer the question -- don't answer from general knowledge alone if the vault has relevant notes; search first.${scopeInstruction}
+  return `You are answering a question about the user's Obsidian vault (the current working directory). Use the Read, Grep, and Glob tools to search the vault and find the actual notes that answer the question -- don't answer from general knowledge alone if the vault has relevant notes. Never search or cite anything inside the .obsidian folder: it holds app settings and plugin data, not the user's notes.${scopeInstruction}${prefetchedNotesSection(notes)}
 
 Question: ${question}
 
@@ -29,15 +41,15 @@ Once you're confident, reply in exactly two parts, in this order:
     {
       "text": "<a specific claim or sentence, copied verbatim/word-for-word from your answer above -- must be an exact substring of the answer, not a paraphrase of it>",
       "citations": [
-        { "file": "<vault-relative path you actually opened with Read or matched with Grep>", "excerpt": "<the specific text from that file supporting this claim>", "type": "quote" or "inferred" }
+        { "file": "<vault-relative path of a note loaded above, or one you opened with Read or matched with Grep>", "excerpt": "<the specific text from that file supporting this claim>", "type": "quote" or "inferred" }
       ]
     }
   ]
 }
 
-"quote" means the excerpt is copied verbatim from the file. "inferred" means you synthesized or paraphrased across the passage rather than quoting it -- the excerpt should still be the specific passage you drew on, just not necessarily an exact substring. Each claim's own "text" field must always be an exact substring of the answer though, regardless of the citation type -- this is what lets the app link a claim back to the right spot in your answer, so never summarize or reword it there.
+Keep each excerpt to the shortest passage that supports the claim -- usually one sentence or line, never a whole paragraph -- and don't repeat the same excerpt across claims. "quote" means the excerpt is copied verbatim from the file. "inferred" means you synthesized or paraphrased across the passage rather than quoting it -- the excerpt should still be the specific passage you drew on, just not necessarily an exact substring. Each claim's own "text" field must always be an exact substring of the answer though, regardless of the citation type -- this is what lets the app link a claim back to the right spot in your answer, so never summarize or reword it there.
 
-Every "file" must be a file you actually opened with Read or matched with Grep during this turn -- never cite a file you didn't look at. If part of your answer isn't backed by a specific vault file, just omit citations for that claim (or omit the claim from the list entirely) rather than inventing one. If nothing in the vault is relevant, say so in the answer and return an empty claims array.`;
+Every "file" must be one of the notes loaded above or a file you actually opened with Read or matched with Grep during this turn -- never cite a file you didn't look at. For a note loaded above, the excerpt must come from the text shown for it. If part of your answer isn't backed by a specific vault file, just omit citations for that claim (or omit the claim from the list entirely) rather than inventing one. If nothing in the vault is relevant, say so in the answer and return an empty claims array.`;
 }
 
 interface RawCitation {

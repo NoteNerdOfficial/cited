@@ -1,12 +1,18 @@
-import { FileSystemAdapter, Plugin, TFile, WorkspaceLeaf } from "obsidian";
+import { FileSystemAdapter, getAllTags, Plugin, TFile, WorkspaceLeaf } from "obsidian";
 import * as path from "path";
 import { resolveClaudeBin } from "./claude/claudeBin";
-import { QueryCallbacks, runVaultQuery } from "./claude/queryVault";
+import { QueryCallbacks, QueryRunResult, runVaultQuery } from "./claude/queryVault";
+import { NoteForRanking, PrefetchedNote, pickNotes, questionTerms, rankNotes } from "./retrieval/rank";
 import { buildVaultQuestionPrompt } from "./claude/parseAnswer";
 import { ConversationStore } from "./state/ConversationStore";
 import { CITED_VIEW_TYPE, CitedView } from "./views/CitedView";
 import { CHAT_VIEW_TYPE, ChatView } from "./views/ChatView";
 import { CitedSettings, CitedSettingTab, DEFAULT_SETTINGS } from "./settings";
+
+/** Above this many notes, only the best LARGE_VAULT_READ_LIMIT by name,
+ *  headings and tags are read in full for ranking. */
+const LARGE_VAULT_NOTES = 3000;
+const LARGE_VAULT_READ_LIMIT = 300;
 
 export default class CitedPlugin extends Plugin {
   conversationStore!: ConversationStore;
@@ -74,10 +80,90 @@ export default class CitedPlugin extends Plugin {
     resumeSessionId: string | null,
     scopePath: string | null,
     callbacks: QueryCallbacks
-  ) {
+  ): Promise<QueryRunResult> {
     const claudeBin = await this.getClaudeBin();
-    const prompt = buildVaultQuestionPrompt(question, scopePath);
-    return runVaultQuery(claudeBin, this.getVaultBasePath(), prompt, this.settings.maxTurns, scopePath, resumeSessionId, callbacks, this.settings.claudeAuthToken || undefined);
+
+    const retrievalStartedAt = Date.now();
+    const notes = this.settings.preloadNotes ? await this.findLikelyNotes(question, scopePath) : [];
+    const retrievalMs = Date.now() - retrievalStartedAt;
+
+    const result = await runVaultQuery({
+      claudeBin,
+      vaultBasePath: this.getVaultBasePath(),
+      prompt: buildVaultQuestionPrompt(question, scopePath, notes),
+      maxTurns: this.settings.maxTurns,
+      scopePath,
+      resumeSessionId,
+      callbacks,
+      authToken: this.settings.claudeAuthToken || undefined,
+      model: this.settings.model || undefined,
+      effort: this.settings.effort || undefined,
+    });
+
+    // Pre-loaded notes count as evidence exactly like a Read: citations
+    // from them are checked against the text Claude was given. Anything
+    // under the config folder (plugin data, including Cited's own history)
+    // is never a source, whatever Claude searched.
+    const configPrefix = `${this.app.vault.configDir}/`;
+    const toolCalls = [
+      ...notes.map((note) => ({ toolUseId: "prefetch", toolName: "Prefetch", file: note.path, resultText: note.text })),
+      ...result.toolCalls.filter((call) => !call.file || !call.file.startsWith(configPrefix)),
+    ];
+
+    // runVaultQuery measures from its own start; shift its marks so they
+    // count from when the question was asked.
+    const shift = (ms: number | null) => (ms === null ? null : ms + retrievalMs);
+    const t = result.timings;
+    const timings = {
+      ...t,
+      totalMs: t.totalMs + retrievalMs,
+      readyMs: shift(t.readyMs),
+      answerStartMs: shift(t.answerStartMs),
+      citationsStartMs: shift(t.citationsStartMs),
+      retrievalMs,
+      prefetchedNotes: notes.length,
+    };
+    console.log("[Cited] pre-loaded notes", notes.map((n) => `${n.path}${n.partial ? " (passages)" : ""}`), `${retrievalMs}ms`);
+    return { ...result, toolCalls, timings };
+  }
+
+  /** The notes most likely to answer `question`, inside `scopePath` if
+   *  set, from Obsidian's own file list and metadata cache. A failure here
+   *  only costs the head start, so it falls back to no notes. */
+  private async findLikelyNotes(question: string, scopePath: string | null): Promise<PrefetchedNote[]> {
+    try {
+      const prefix = scopePath ? `${scopePath.replace(/\/+$/, "")}/` : null;
+      let files = this.app.vault.getMarkdownFiles().filter((file) => !prefix || file.path.startsWith(prefix));
+
+      const metadataOnly = (file: TFile): NoteForRanking => {
+        const cache = this.app.metadataCache.getFileCache(file);
+        return {
+          path: file.path,
+          content: "",
+          headings: cache?.headings?.map((h) => h.heading) ?? [],
+          tags: (cache && getAllTags(cache)) ?? [],
+        };
+      };
+
+      // Reading every note of a very large vault on each question would eat
+      // the time this saves: rank by name, headings and tags first, and
+      // only read the most promising notes in full.
+      if (files.length > LARGE_VAULT_NOTES) {
+        const byPath = new Map(files.map((f) => [f.path, f]));
+        files = rankNotes(files.map(metadataOnly), questionTerms(question))
+          .slice(0, LARGE_VAULT_READ_LIMIT)
+          .map((s) => byPath.get(s.note.path)!)
+          .filter(Boolean);
+      }
+
+      const notes = await Promise.all(
+        files.map(async (file) => ({ ...metadataOnly(file), content: await this.app.vault.cachedRead(file) }))
+      );
+      return pickNotes(notes, question);
+    } catch (err) {
+      console.warn("[Cited] couldn't pre-load notes", err);
+      return [];
+    }
   }
 
   private statMtime(vaultRelativePath: string): number | null {

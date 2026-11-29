@@ -28,7 +28,32 @@ export interface CitedSettings {
    *  writing, sources). Every query's timings are also logged to the
    *  developer console regardless. */
   showTimings: boolean;
+  /** Passed as claude's --model: an alias ("haiku", "sonnet", "opus") or a
+   *  full model id. Empty uses the CLI's own default (often the largest,
+   *  slowest model). */
+  model: string;
+  /** Passed as claude's --effort: how long the model thinks before acting.
+   *  Empty uses the model's own default. */
+  effort: string;
+  /** Find the notes most likely to answer a question and hand them to
+   *  Claude up front, so it can often answer without searching. */
+  preloadNotes: boolean;
 }
+
+/** Models offered in Settings and the chat panel's switcher. */
+export const MODEL_OPTIONS: Record<string, string> = {
+  haiku: "Haiku: fastest",
+  sonnet: "Sonnet: balanced",
+  opus: "Opus: most thorough",
+  "": "Claude CLI default",
+};
+
+export const EFFORT_OPTIONS: Record<string, string> = {
+  "": "Model default",
+  low: "Low: answers soonest",
+  medium: "Medium",
+  high: "High: thinks longest",
+};
 
 export const DEFAULT_SETTINGS: CitedSettings = {
   maxTurns: 20,
@@ -37,6 +62,9 @@ export const DEFAULT_SETTINGS: CitedSettings = {
   openSourcesOnLaunch: true,
   claudeAuthToken: "",
   showTimings: false,
+  model: "sonnet",
+  effort: "",
+  preloadNotes: true,
 };
 
 export const MIN_MAX_TURNS = 1;
@@ -77,6 +105,47 @@ export class CitedSettingTab extends PluginSettingTab {
             this.plugin.settings.citationsFolder = value.trim();
             await this.plugin.saveSettings();
           })
+      );
+
+    new Setting(containerEl)
+      .setName("Model")
+      .setDesc(
+        "Which Claude model answers. Haiku is quickest but sloppier about quoting your notes word for word; Opus is the most careful but slowest; Sonnet is usually the best balance. Citations are checked against your notes whichever you pick. Also switchable from the chat panel."
+      )
+      .addDropdown((dropdown) =>
+        dropdown
+          .addOptions(MODEL_OPTIONS)
+          .setValue(this.plugin.settings.model)
+          .onChange(async (value) => {
+            this.plugin.settings.model = value;
+            await this.plugin.saveSettings();
+            this.plugin.conversationStore.refresh();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("Thinking effort")
+      .setDesc("How long the model thinks before searching and answering. Lower answers sooner; higher can help with questions that need several notes pieced together.")
+      .addDropdown((dropdown) =>
+        dropdown
+          .addOptions(EFFORT_OPTIONS)
+          .setValue(this.plugin.settings.effort)
+          .onChange(async (value) => {
+            this.plugin.settings.effort = value;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("Pre-load likely notes")
+      .setDesc(
+        "Before Claude starts, Cited finds the notes that best match your question and hands them over, so Claude can often answer without searching at all. Claude still searches when they don't cover the question."
+      )
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings.preloadNotes).onChange(async (value) => {
+          this.plugin.settings.preloadNotes = value;
+          await this.plugin.saveSettings();
+        })
       );
 
     new Setting(containerEl)

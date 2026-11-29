@@ -284,8 +284,28 @@
    which is a <textarea> and so never matches that rule at all. box-shadow
    is reset with !important for the same "no lingering theme glow" reason
    as the button reset above. */
+/* Same field look as the scope input beside it; the extra right padding
+   leaves room for Obsidian's own .dropdown chevron. */
+.cited-chat-view select.cited-chat-model-select {
+  flex: 0 0 auto;
+  height: auto;
+  background-color: #141416 !important;
+  border: 1px solid #2a2a2d !important;
+  border-radius: 7px;
+  color: #d6d6d9 !important;
+  padding: 8px 26px 8px 10px;
+  font-size: 12.5px;
+  font-family: inherit;
+  box-shadow: none !important;
+}
+
+.cited-chat-view select.cited-chat-model-select:disabled {
+  opacity: 0.6;
+}
+
 .cited-chat-view input.cited-chat-scope-input {
   flex: 1 1 auto;
+  min-width: 0;
   background-color: #141416 !important;
   background-image: none !important;
   border: 1px solid #2a2a2d !important;

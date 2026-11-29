@@ -56,6 +56,11 @@ export interface QueryTimings {
   /** claude's own `duration_api_ms`: time spent waiting on the model. */
   apiMs: number | null;
   model: string | null;
+  /** Finding and loading likely notes before Claude starts (see
+   *  retrieval/rank.ts). Included in totalMs; absent on older turns. */
+  retrievalMs?: number;
+  /** How many notes were handed to Claude up front. */
+  prefetchedNotes?: number;
 }
 
 export interface CitedAnswer {

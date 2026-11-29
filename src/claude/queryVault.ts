@@ -111,6 +111,8 @@ interface PendingToolUse {
   toolUseId: string;
   toolName: string;
   file: string | null;
+  /** Grep's `path` input, vault-relative, when it names a single file. */
+  grepFile: string | null;
 }
 
 /** `cwd` is the actual working directory the `claude` process was spawned
@@ -158,7 +160,8 @@ function stripLineNumberPrefixes(text: string): string {
 export function splitGrepResultByFile(resultText: string): Map<string, string> {
   const linesByFile = new Map<string, string[]>();
   for (const line of resultText.split("\n")) {
-    const match = line.match(/^(.+?):(\d+):(.*)$/);
+    // "file:12:text" for a match, "file-12-text" for a context line.
+    const match = line.match(/^(.+?)[:-](\d+)[:-](.*)$/);
     if (!match) continue;
     const file = match[1]?.replace(/^\.\//, "");
     const content = match[3];
@@ -170,6 +173,28 @@ export function splitGrepResultByFile(resultText: string): Map<string, string> {
   const byFile = new Map<string, string>();
   for (const [file, lines] of linesByFile) byFile.set(file, lines.join("\n"));
   return byFile;
+}
+
+/** Vault-relative path when a Grep `path` input names an existing file
+ *  rather than a folder; null otherwise. */
+function singleFileTarget(vaultBasePath: string, cwd: string, target: string): string | null {
+  const abs = path.isAbsolute(target) ? target : path.join(cwd, target);
+  try {
+    return statSync(abs).isFile() ? path.relative(vaultBasePath, abs) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Content of a single-file Grep result: "12:text" match lines and
+ *  "13-text" context lines, with the line numbers stripped. */
+export function grepLinesWithoutFilename(resultText: string): string {
+  const lines: string[] = [];
+  for (const line of resultText.split("\n")) {
+    const match = line.match(/^\d+[:-](.*)$/);
+    if (match) lines.push(match[1] ?? "");
+  }
+  return lines.join("\n");
 }
 
 /** Short label for the tool call driving one assistant turn, shown live in
@@ -241,7 +266,8 @@ export function parseTranscript(
         // per-file attribution instead comes from parsing the result text
         // itself -- see splitGrepResultByFile above.
         const file = toolName === "Read" && typeof input.file_path === "string" ? toVaultRelative(vaultBasePath, cwd, input.file_path) : null;
-        pendingByToolUseId.set(block.id, { toolUseId: block.id, toolName, file });
+        const grepFile = toolName === "Grep" && typeof input.path === "string" ? singleFileTarget(vaultBasePath, cwd, input.path) : null;
+        pendingByToolUseId.set(block.id, { toolUseId: block.id, toolName, file, grepFile });
       }
     } else if (event.type === "user" && Array.isArray(message?.content)) {
       for (const block of message!.content as Array<Record<string, unknown>>) {
@@ -256,6 +282,13 @@ export function parseTranscript(
           // vault-relative the same way Read's file_path is, so a scoped
           // query (cwd inside a subfolder) still produces citations keyed
           // the same way an unscoped one would.
+          // A Grep aimed at one file prints "12:text" with no filename, so
+          // its lines can't be split by file -- attribute them to that file.
+          if (pending.grepFile) {
+            const matchedText = grepLinesWithoutFilename(text);
+            if (matchedText) toolCalls.push({ toolUseId: pending.toolUseId, toolName: pending.toolName, file: pending.grepFile, resultText: matchedText });
+            continue;
+          }
           for (const [file, matchedText] of splitGrepResultByFile(text)) {
             const vaultRelFile = toVaultRelative(vaultBasePath, cwd, file);
             toolCalls.push({ toolUseId: pending.toolUseId, toolName: pending.toolName, file: vaultRelFile, resultText: matchedText });
@@ -306,16 +339,25 @@ export function parseTranscript(
  * them. See the design notes
  * for the full rationale.
  */
-export async function runVaultQuery(
-  claudeBin: string,
-  vaultBasePath: string,
-  prompt: string,
-  maxTurns: number,
-  scopePath: string | null,
-  resumeSessionId?: string | null,
-  callbacks?: QueryCallbacks,
-  authToken?: string
-): Promise<QueryRunResult> {
+export interface VaultQueryOptions {
+  claudeBin: string;
+  vaultBasePath: string;
+  prompt: string;
+  maxTurns: number;
+  scopePath: string | null;
+  resumeSessionId?: string | null;
+  callbacks?: QueryCallbacks;
+  authToken?: string;
+  /** A `--model` alias ("sonnet", "opus", "haiku"...) or full id; empty or
+   *  absent uses the CLI's own default. */
+  model?: string;
+  /** `--effort`: how much the model thinks before answering. Empty or
+   *  absent uses the model's default. */
+  effort?: string;
+}
+
+export async function runVaultQuery(options: VaultQueryOptions): Promise<QueryRunResult> {
+  const { claudeBin, vaultBasePath, prompt, maxTurns, scopePath, resumeSessionId, callbacks, authToken, model: requestedModel, effort } = options;
   const startedAt = Date.now();
   // Real execution-level scoping, not just a prompt request: Glob/Grep both
   // default to searching their own cwd when Claude doesn't pass an explicit
@@ -364,6 +406,8 @@ export async function runVaultQuery(
     // (confirmed working via manual testing: a second call with --resume
     // <id> correctly recalled something only mentioned in the first call).
     if (resumeSessionId) args.push("--resume", resumeSessionId);
+    if (requestedModel) args.push("--model", requestedModel);
+    if (effort) args.push("--effort", effort);
 
     // stdin explicitly closed (matches `< /dev/null`): we never pipe
     // anything in, but an open, unwritten stdin pipe (spawn()'s default)
