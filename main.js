@@ -1840,7 +1840,6 @@ var EXCERPT_CONTEXT = 160;
 function plural2(n, one) {
   return `${n} ${n === 1 ? one : `${one}s`}`;
 }
-var WEAKNESS = { weak: 0, moderate: 1, strong: 2 };
 function disclosure(button, body, expanded) {
   button.setAttribute("aria-expanded", String(expanded));
   button.toggleClass("is-expanded", expanded);
@@ -1861,8 +1860,6 @@ var CitedView = class extends import_obsidian3.ItemView {
     this.seenTurnCount = 0;
     /** Show only claims of this strength (null: all), in every answer. */
     this.strengthFilter = null;
-    /** Weakest claims first instead of answer order. */
-    this.weakestFirst = false;
     this.handleFocusClaim = (claimId) => {
       this.expandedClaimIds.add(claimId);
       const turn = this.plugin.conversationStore.getConversation().turns.find((t) => t.claims.some((c) => c.id === claimId));
@@ -1950,8 +1947,7 @@ var CitedView = class extends import_obsidian3.ItemView {
     const strengths = new Map(turn.claims.map((c) => [c.id, claimStrength(c.citations)]));
     const shown = turn.claims.filter((c) => !this.strengthFilter || strengths.get(c.id) === this.strengthFilter).sort((a, b) => {
       var _a2, _b;
-      const byStrength = this.weakestFirst ? WEAKNESS[strengths.get(a.id)] - WEAKNESS[strengths.get(b.id)] : 0;
-      return byStrength || ((_a2 = numbers.get(a.id)) != null ? _a2 : 0) - ((_b = numbers.get(b.id)) != null ? _b : 0);
+      return ((_a2 = numbers.get(a.id)) != null ? _a2 : 0) - ((_b = numbers.get(b.id)) != null ? _b : 0);
     });
     for (const claim of shown)
       this.renderClaim(list, claim, (_a = numbers.get(claim.id)) != null ? _a : 0);
@@ -1968,8 +1964,8 @@ var CitedView = class extends import_obsidian3.ItemView {
       disclosure(header, body, next);
     });
   }
-  /** "All 10 · ▂▄▆ Strong 3 · ▂▄ Moderate 1 · ▂ Weak 6" to show one
-   *  strength only, and a toggle to list the weakest claims first. */
+  /** "All 10 · ▂▄▆ Strong 3 · ▂▄ Moderate 1 · ▂ Weak 6": show one
+   *  strength only. */
   renderFilter(container, turn) {
     const bar = container.createDiv({ cls: "cited-filter", attr: { role: "toolbar", "aria-label": "Filter claims by strength" } });
     const chip = (label, count, value) => {
@@ -1990,16 +1986,6 @@ var CitedView = class extends import_obsidian3.ItemView {
       if (count)
         chip(STRENGTH_LABEL[strength], count, strength);
     }
-    const sort = bar.createEl("button", {
-      cls: "cited-filter-sort",
-      attr: { type: "button", "aria-pressed": String(this.weakestFirst), title: this.weakestFirst ? "Back to answer order" : "List the weakest claims first" }
-    });
-    (0, import_obsidian3.setIcon)(sort.createSpan({ cls: "cited-filter-sort-icon", attr: { "aria-hidden": "true" } }), "arrow-down-wide-narrow");
-    sort.createSpan({ text: "Weakest first" });
-    sort.addEventListener("click", () => {
-      this.weakestFirst = !this.weakestFirst;
-      this.render();
-    });
   }
   /** A claim expands to its passages; expanding it also points it out in
    *  the answer. */

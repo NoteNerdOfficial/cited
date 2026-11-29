@@ -16,9 +16,6 @@ function plural(n: number, one: string): string {
   return `${n} ${n === 1 ? one : `${one}s`}`;
 }
 
-/** Answer order is 0; weakest first sorts weak, moderate, strong. */
-const WEAKNESS: Record<ClaimStrength, number> = { weak: 0, moderate: 1, strong: 2 };
-
 /** A button that expands/collapses `body`, with the right ARIA state. */
 function disclosure(button: HTMLElement, body: HTMLElement, expanded: boolean): void {
   button.setAttribute("aria-expanded", String(expanded));
@@ -38,8 +35,6 @@ export class CitedView extends ItemView {
   private seenTurnCount = 0;
   /** Show only claims of this strength (null: all), in every answer. */
   private strengthFilter: ClaimStrength | null = null;
-  /** Weakest claims first instead of answer order. */
-  private weakestFirst = false;
 
   constructor(leaf: WorkspaceLeaf, private plugin: CitedPlugin) {
     super(leaf);
@@ -135,12 +130,10 @@ export class CitedView extends ItemView {
     const list = body.createDiv({ cls: "cited-claims" });
     const numbers = claimNumbers(turn);
     const strengths = new Map(turn.claims.map((c) => [c.id, claimStrength(c.citations)]));
+    // Always in answer order, so the numbers read alongside the answer.
     const shown = turn.claims
       .filter((c) => !this.strengthFilter || strengths.get(c.id) === this.strengthFilter)
-      .sort((a, b) => {
-        const byStrength = this.weakestFirst ? WEAKNESS[strengths.get(a.id)!] - WEAKNESS[strengths.get(b.id)!] : 0;
-        return byStrength || (numbers.get(a.id) ?? 0) - (numbers.get(b.id) ?? 0);
-      });
+      .sort((a, b) => (numbers.get(a.id) ?? 0) - (numbers.get(b.id) ?? 0));
     for (const claim of shown) this.renderClaim(list, claim, numbers.get(claim.id) ?? 0);
     if (shown.length === 0 && this.strengthFilter) {
       list.createDiv({ cls: "cited-claims-empty", text: `No ${this.strengthFilter} claims in this answer.` });
@@ -155,8 +148,8 @@ export class CitedView extends ItemView {
     });
   }
 
-  /** "All 10 · ▂▄▆ Strong 3 · ▂▄ Moderate 1 · ▂ Weak 6" to show one
-   *  strength only, and a toggle to list the weakest claims first. */
+  /** "All 10 · ▂▄▆ Strong 3 · ▂▄ Moderate 1 · ▂ Weak 6": show one
+   *  strength only. */
   private renderFilter(container: HTMLElement, turn: CitedAnswer): void {
     const bar = container.createDiv({ cls: "cited-filter", attr: { role: "toolbar", "aria-label": "Filter claims by strength" } });
     const chip = (label: string, count: number, value: ClaimStrength | null) => {
@@ -175,16 +168,6 @@ export class CitedView extends ItemView {
       const count = turn.claims.filter((c) => claimStrength(c.citations) === strength).length;
       if (count) chip(STRENGTH_LABEL[strength], count, strength);
     }
-    const sort = bar.createEl("button", {
-      cls: "cited-filter-sort",
-      attr: { type: "button", "aria-pressed": String(this.weakestFirst), title: this.weakestFirst ? "Back to answer order" : "List the weakest claims first" },
-    });
-    setIcon(sort.createSpan({ cls: "cited-filter-sort-icon", attr: { "aria-hidden": "true" } }), "arrow-down-wide-narrow");
-    sort.createSpan({ text: "Weakest first" });
-    sort.addEventListener("click", () => {
-      this.weakestFirst = !this.weakestFirst;
-      this.render();
-    });
   }
 
   /** A claim expands to its passages; expanding it also points it out in

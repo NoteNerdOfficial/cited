@@ -910,7 +910,7 @@
   padding: var(--size-2-3) var(--size-4-2) var(--size-4-2);
 }
 
-/* Filter by strength, and weakest first. */
+/* Filter claims by strength. */
 .cited-filter {
   display: flex;
   flex-wrap: wrap;
@@ -919,7 +919,7 @@
   padding: var(--size-2-2) var(--size-2-2) var(--size-4-2);
 }
 
-.cited-view .cited-filter :is(.cited-filter-chip, .cited-filter-sort) {
+.cited-view .cited-filter .cited-filter-chip {
   display: inline-flex;
   align-items: center;
   gap: var(--size-2-3);
@@ -934,12 +934,12 @@
   cursor: pointer;
 }
 
-.cited-view .cited-filter :is(.cited-filter-chip, .cited-filter-sort):hover {
+.cited-view .cited-filter .cited-filter-chip:hover {
   border-color: var(--background-modifier-border-hover);
   color: var(--text-normal);
 }
 
-.cited-view .cited-filter :is(.cited-filter-chip, .cited-filter-sort)[aria-pressed="true"] {
+.cited-view .cited-filter .cited-filter-chip[aria-pressed="true"] {
   background: hsla(var(--interactive-accent-hsl), 0.12);
   border-color: hsla(var(--interactive-accent-hsl), 0.5);
   color: var(--text-normal);
@@ -952,20 +952,6 @@
 
 .cited-filter-chip[aria-pressed="true"] .cited-filter-count {
   color: var(--text-muted);
-}
-
-.cited-view .cited-filter .cited-filter-sort {
-  margin-left: auto;
-  border-color: transparent;
-}
-
-.cited-filter-sort-icon {
-  display: inline-flex;
-}
-
-.cited-filter-sort-icon svg {
-  width: var(--icon-xs);
-  height: var(--icon-xs);
 }
 
 .cited-claims-empty {
