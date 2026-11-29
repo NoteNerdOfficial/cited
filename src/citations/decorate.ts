@@ -1,5 +1,5 @@
 import { CitedAnswer } from "../model";
-import { findClaimSpans, sentenceCoverage } from "./markers";
+import { findClaimSpans, sentenceCoverageRanges } from "./markers";
 
 interface TextNodeRange {
   node: Text;
@@ -27,14 +27,20 @@ function pointAt(nodes: TextNodeRange[], offset: number, isEnd: boolean): { node
 }
 
 export interface ClaimMarkerHandlers {
+  /** Mouse click: show the claim in the sources panel. */
   onActivate: (claimId: string, marker: HTMLElement) => void;
+  /** Hover or keyboard focus: preview the claim's sources. */
   onHover: (claimId: string, marker: HTMLElement) => void;
   onHoverEnd: () => void;
+  /** Enter, Space or ArrowDown: open the sources card and move into it. */
+  onOpen: (claimId: string, marker: HTMLElement) => void;
 }
 
 export interface DecoratedAnswer {
   /** DOM ranges of the claims found in the answer, for highlighting. */
   ranges: Map<string, Range>;
+  /** DOM ranges of the sentences no claim covers. */
+  unsourced: Range[];
   coverage: { covered: number; total: number };
 }
 
@@ -53,17 +59,30 @@ export function decorateAnswer(
   const nodes = collectTextNodes(container);
   const rendered = nodes.map((r) => r.node.data).join("");
   const spans = findClaimSpans(rendered, turn.claims);
-  const coverage = sentenceCoverage(rendered, spans);
+  const sentences = sentenceCoverageRanges(rendered, spans);
+  const coverage = { covered: sentences.covered.length, total: sentences.covered.length + sentences.uncovered.length };
 
-  const ranges = new Map<string, Range>();
-  for (const span of spans) {
-    const start = pointAt(nodes, span.start, false);
-    const end = pointAt(nodes, span.end, true);
-    if (!start || !end) continue;
+  const domRange = (from: number, to: number): Range | null => {
+    const start = pointAt(nodes, from, false);
+    const end = pointAt(nodes, to, true);
+    if (!start || !end) return null;
     const range = container.doc.createRange();
     range.setStart(start.node, start.offset);
     range.setEnd(end.node, end.offset);
-    ranges.set(span.claim.id, range);
+    return range;
+  };
+
+  const ranges = new Map<string, Range>();
+  for (const span of spans) {
+    const range = domRange(span.start, span.end);
+    if (range) ranges.set(span.claim.id, range);
+  }
+  const unsourced: Range[] = [];
+  for (const sentence of sentences.uncovered) {
+    // Trim the leading space a sentence match starts with.
+    const lead = rendered.slice(sentence.from, sentence.to).search(/\S/);
+    const range = domRange(sentence.from + Math.max(0, lead), sentence.to);
+    if (range) unsourced.push(range);
   }
 
   // Latest first; DOM ranges are live, so inserting a marker (which splits
@@ -77,16 +96,17 @@ export function decorateAnswer(
     marker.textContent = String(n);
     marker.tabIndex = 0;
     marker.setAttribute("role", "button");
-    marker.setAttribute("aria-label", `Sources for claim ${n}`);
+    marker.setAttribute("aria-label", `Claim ${n}: show its sources`);
+    marker.setAttribute("aria-haspopup", "dialog");
     marker.dataset.claimId = span.claim.id;
     marker.addEventListener("click", (e) => {
       e.preventDefault();
       handlers.onActivate(span.claim.id, marker);
     });
     marker.addEventListener("keydown", (e) => {
-      if (e.key !== "Enter" && e.key !== " ") return;
+      if (e.key !== "Enter" && e.key !== " " && e.key !== "ArrowDown") return;
       e.preventDefault();
-      handlers.onActivate(span.claim.id, marker);
+      handlers.onOpen(span.claim.id, marker);
     });
     marker.addEventListener("mouseenter", () => handlers.onHover(span.claim.id, marker));
     marker.addEventListener("focus", () => handlers.onHover(span.claim.id, marker));
@@ -98,5 +118,5 @@ export function decorateAnswer(
     at.insertNode(marker);
   }
 
-  return { ranges, coverage };
+  return { ranges, unsourced, coverage };
 }

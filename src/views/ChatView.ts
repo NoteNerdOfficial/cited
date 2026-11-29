@@ -17,6 +17,8 @@ const LIVE_RENDER_MS = 80;
 const PREWARM_AFTER_RENDER_MS = 300;
 const PREWARM_AFTER_TYPING_MS = 900;
 const FOCUS_HIGHLIGHT_MS = 2500;
+/** Below this share of sentences sourced, the verdict shows as a warning. */
+const LOW_COVERAGE = 0.6;
 const LIVE_STEPS_SHOWN = 5;
 
 const EXAMPLE_QUESTIONS = [
@@ -66,6 +68,8 @@ interface RenderedTurn {
   component: Component;
   /** The claims' DOM ranges in the rendered answer (see decorateAnswer). */
   ranges: Map<string, Range>;
+  /** Sentences no claim covers, tinted while "Show unsourced" is on. */
+  unsourced: Range[];
 }
 
 /** The CSS Custom Highlight API: underlines sourced text without wrapping
@@ -116,10 +120,14 @@ export class ChatView extends ItemView {
   private popover: ClaimPopover;
   private sourced: HighlightLike | null = null;
   private focused: HighlightLike | null = null;
+  private unsourced: HighlightLike | null = null;
 
   constructor(leaf: WorkspaceLeaf, private plugin: CitedPlugin) {
     super(leaf);
-    this.popover = new ClaimPopover(this.app);
+    this.popover = new ClaimPopover(this.app, (claimId) => {
+      this.plugin.conversationStore.focusClaim(claimId);
+      this.flashClaim(claimId);
+    });
   }
 
   getViewType(): string {
@@ -164,6 +172,7 @@ export class ChatView extends ItemView {
     const registry = (this.contentEl.win as unknown as HighlightWindow).CSS.highlights;
     registry?.delete("cited-sourced");
     registry?.delete("cited-focus");
+    registry?.delete("cited-unsourced");
     if (this.prewarmTimer !== null) window.clearTimeout(this.prewarmTimer);
     if (this.focusTimer !== null) window.clearTimeout(this.focusTimer);
   }
@@ -193,8 +202,10 @@ export class ChatView extends ItemView {
     if (!win.Highlight || !win.CSS.highlights) return;
     this.sourced = new win.Highlight();
     this.focused = new win.Highlight();
+    this.unsourced = new win.Highlight();
     win.CSS.highlights.set("cited-sourced", this.sourced);
     win.CSS.highlights.set("cited-focus", this.focused);
+    win.CSS.highlights.set("cited-unsourced", this.unsourced);
   }
 
   // ---- History ----
@@ -240,6 +251,7 @@ export class ChatView extends ItemView {
     for (const turn of this.turns.values()) {
       this.removeChild(turn.component);
       for (const range of turn.ranges.values()) this.sourced?.delete(range);
+      for (const range of turn.unsourced) this.unsourced?.delete(range);
     }
     this.turns.clear();
     this.focused?.clear();
@@ -261,7 +273,10 @@ export class ChatView extends ItemView {
         if (gap !== -1) this.inputEl.setSelectionRange(gap, gap + 1);
       });
     }
-    el.createEl("p", { cls: "cited-empty-hint", text: "Use the folder field below to ask about one folder only." });
+    el.createEl("p", {
+      cls: "cited-empty-hint",
+      text: "To ask about one folder only, type it in the folder field, or use the target button for the current note's folder.",
+    });
     return el;
   }
 
@@ -281,7 +296,7 @@ export class ChatView extends ItemView {
 
     const component = new Component();
     this.addChild(component);
-    const rendered: RenderedTurn = { el: createDiv({ cls: "cited-turn" }), component, ranges: new Map() };
+    const rendered: RenderedTurn = { el: createDiv({ cls: "cited-turn" }), component, ranges: new Map(), unsourced: [] };
     this.turns.set(turn.turnId, rendered);
     const el = rendered.el;
 
@@ -295,8 +310,10 @@ export class ChatView extends ItemView {
       });
     }
     const footer = el.createDiv({ cls: "cited-turn-footer" });
-    const summary = footer.createDiv({ cls: "cited-turn-summary" });
-    this.renderTurnActions(footer.createDiv({ cls: "cited-turn-actions" }), turn);
+    const verdict = footer.createDiv({ cls: "cited-verdict" });
+    const details = footer.createDiv({ cls: "cited-turn-details" });
+    const breakdown = details.createDiv({ cls: "cited-turn-breakdown" });
+    this.renderTurnActions(details.createDiv({ cls: "cited-turn-actions" }), turn);
     if (turn.steps?.length) this.renderTrail(el, turn.steps);
     if (this.plugin.settings.showTimings && turn.timings) {
       el.createDiv({ cls: "cited-turn-timings", text: formatTimings(turn.timings) });
@@ -315,10 +332,16 @@ export class ChatView extends ItemView {
           if (claim) this.popover.scheduleShow(marker, claim, numbers.get(claimId) ?? 0);
         },
         onHoverEnd: () => this.popover.scheduleHide(),
+        onOpen: (claimId, marker) => {
+          const claim = turn.claims.find((c) => c.id === claimId);
+          if (claim) this.popover.open(marker, claim, numbers.get(claimId) ?? 0);
+        },
       });
       rendered.ranges = decorated.ranges;
+      rendered.unsourced = decorated.unsourced;
       for (const range of decorated.ranges.values()) this.sourced?.add(range);
-      this.renderSummary(summary, turn, decorated.coverage);
+      this.renderVerdict(verdict, rendered, turn, decorated.coverage);
+      this.renderBreakdown(breakdown, turn);
     });
     return rendered;
   }
@@ -330,54 +353,83 @@ export class ChatView extends ItemView {
     if (context) meta.createSpan({ cls: "cited-chip", text: contextLabel(context) });
   }
 
-  /** "6 of 9 sentences sourced · 12 quoted · 3 inferred · 1 quote not
-   *  found · 6 files": how much of the answer is backed, at a glance. */
-  private renderSummary(el: HTMLElement, turn: CitedAnswer, coverage: { covered: number; total: number }): void {
+  /** The answer's verdict, first thing under it: a small meter and "4 of
+   *  13 sentences sourced", in the warning colour when under
+   *  LOW_COVERAGE, with a toggle that tints the sentences nothing backs. */
+  private renderVerdict(el: HTMLElement, rendered: RenderedTurn, turn: CitedAnswer, coverage: { covered: number; total: number }): void {
+    el.empty();
+    const total = coverage.total;
+    const ratio = turn.claims.length === 0 ? 0 : total === 0 ? 1 : coverage.covered / total;
+    el.toggleClass("is-low", ratio < LOW_COVERAGE);
+    el.toggleClass("is-full", ratio >= 1);
+
+    const meter = el.createDiv({ cls: "cited-meter", attr: { "aria-hidden": "true" } });
+    meter.createDiv({ cls: "cited-meter-fill" }).style.width = `${Math.round(ratio * 100)}%`;
+
+    let text: string;
+    if (turn.claims.length === 0) text = "Nothing in this answer is backed by a note";
+    else if (total === 0) text = "Sourced";
+    else if (coverage.covered === total) text = `All ${plural(total, "sentence")} sourced`;
+    else text = `${coverage.covered} of ${plural(total, "sentence")} sourced`;
+    el.createSpan({ cls: "cited-verdict-text", text, attr: { title: "Underlined text is backed by a source; the rest isn't." } });
+
+    if (rendered.unsourced.length === 0 || turn.claims.length === 0) return;
+    const toggle = el.createEl("button", { cls: "cited-verdict-toggle", attr: { type: "button", "aria-pressed": "false" } });
+    const update = (on: boolean) => {
+      toggle.setText(on ? "Hide unsourced" : "Show unsourced");
+      toggle.setAttribute("aria-pressed", String(on));
+      for (const range of rendered.unsourced) {
+        if (on) this.unsourced?.add(range);
+        else this.unsourced?.delete(range);
+      }
+    };
+    update(false);
+    toggle.addEventListener("click", () => update(toggle.getAttribute("aria-pressed") !== "true"));
+  }
+
+  /** The secondary detail: how the citations checked out, and a next step
+   *  when nothing did. */
+  private renderBreakdown(el: HTMLElement, turn: CitedAnswer): void {
     el.empty();
     if (turn.claims.length === 0) {
-      el.addClass("is-warning");
-      el.setText(turn.droppedClaims ? "No sources: Claude's citations didn't check out against what it read." : "No sources: nothing in this answer is backed by a note.");
+      const why = turn.droppedClaims ? "Claude's citations didn't check out against what it read. " : "";
+      const next = turn.scopePath ? "Try other words for the topic, or search a wider folder." : "Try other words for the topic, or ask about a specific note.";
+      el.setText(`${why}${next}`);
       return;
     }
     const tally = tallyCitations(turn);
     const parts: Array<{ text: string; cls?: string; help?: string }> = [];
-    if (coverage.total > 0) {
-      parts.push({
-        text: `${coverage.covered} of ${plural(coverage.total, "sentence")} sourced`,
-        cls: coverage.covered < coverage.total ? "is-partial" : undefined,
-        help: "Underlined text is backed by a source; the rest isn't.",
-      });
-    }
     if (tally.quoted) parts.push({ text: `${tally.quoted} quoted` });
     if (tally.inferred) parts.push({ text: `${tally.inferred} inferred` });
-    if (tally.notFound) parts.push({ text: `${tally.notFound} quote${tally.notFound === 1 ? "" : "s"} not found`, cls: "is-warning" });
+    if (tally.unlocated) parts.push({ text: `${tally.unlocated} unlocated`, cls: "cited-warning", help: "Paraphrases whose passage couldn't be found in the note." });
+    if (tally.notFound) parts.push({ text: `${tally.notFound} quote${tally.notFound === 1 ? "" : "s"} not found`, cls: "cited-warning" });
     parts.push({ text: plural(tally.files, "file") });
     if (turn.droppedClaims) {
       parts.push({
         text: `${plural(turn.droppedClaims, "claim")} dropped`,
-        cls: "is-warning",
+        cls: "cited-warning",
         help: "Claude cited notes it never opened (or outside the folder) for these; they were removed.",
       });
     }
     parts.forEach((part, i) => {
       if (i > 0) el.appendText(" · ");
       const span = el.createSpan({ text: part.text, cls: part.cls });
-      if (part.help) span.setAttribute("aria-label", part.help);
+      if (part.help) span.setAttribute("title", part.help);
     });
   }
 
   private renderTurnActions(el: HTMLElement, turn: CitedAnswer): void {
     const run = (action: () => Promise<void>, what: string) => () =>
       void action().catch((err: unknown) => new Notice(`Cited: ${what} failed: ${errorMessage(err)}`));
-    iconButton(el, "copy", "Copy with sources").addEventListener("click", run(() => copyAnswerWithCitations(this.app, turn), "copy"));
-    iconButton(el, "text-cursor-input", "Insert into the last note at the cursor").addEventListener(
-      "click",
-      run(() => insertAnswerAtCursor(this.app, turn), "insert")
-    );
-    iconButton(el, "file-plus-2", "Export to a new note").addEventListener(
-      "click",
-      run(() => exportAnswerToNote(this.app, turn, this.plugin.settings.citationsFolder), "export")
-    );
+    const action = (icon: string, text: string, label: string, handler: () => void) => {
+      const button = el.createEl("button", { cls: "cited-action", attr: { type: "button", title: label } });
+      setIcon(button.createSpan({ cls: "cited-action-icon", attr: { "aria-hidden": "true" } }), icon);
+      button.createSpan({ text });
+      button.addEventListener("click", handler);
+    };
+    action("copy", "Copy", "Copy the answer with its sources", run(() => copyAnswerWithCitations(this.app, turn), "copy"));
+    action("text-cursor-input", "Insert", "Insert into the note you last edited, at the cursor", run(() => insertAnswerAtCursor(this.app, turn), "insert"));
+    action("file-plus-2", "Export", "Export to a new note", run(() => exportAnswerToNote(this.app, turn, this.plugin.settings.citationsFolder), "export"));
   }
 
   /** The searches and reads behind an answer, collapsed by default. */
@@ -441,10 +493,8 @@ export class ChatView extends ItemView {
     if (this.livePhase === "writing") label = "Writing the answer…";
     else if (this.livePhase === "citations") label = "Checking sources…";
     else if (!progress) label = hasContext || this.plugin.settings.preloadNotes ? "Gathering likely notes…" : "Starting…";
-    else label = `Searching your notes · turn ${progress.turn}`;
+    else label = steps.length ? `Searching your notes · ${plural(steps.length, "step")} so far` : "Searching your notes…";
     head.createSpan({ cls: "cited-progress-label", text: label });
-    const stop = head.createEl("button", { cls: "cited-btn", text: "Stop", attr: { type: "button" } });
-    stop.addEventListener("click", () => this.plugin.conversationStore.stop());
 
     el.createDiv({ cls: "cited-progress-bar" }).createDiv({ cls: "cited-progress-bar-fill" });
 

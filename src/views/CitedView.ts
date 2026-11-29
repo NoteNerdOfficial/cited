@@ -1,9 +1,9 @@
 import { ItemView, setIcon, WorkspaceLeaf } from "obsidian";
 import { Citation, CitedAnswer, Claim } from "../model";
-import { claimNumbers } from "../citations/markers";
+import { claimNumbers, weakestKind } from "../citations/markers";
 import { openCitation } from "../citations/openCitation";
 import { stripMarkdown } from "../util/stripMarkdown";
-import { iconButton, renderBadges, renderExcerpt } from "../ui/excerpt";
+import { iconButton, renderBadges, renderExcerpt, renderKindBadge } from "../ui/excerpt";
 import type CitedPlugin from "../main";
 
 export const CITED_VIEW_TYPE = "cited-results";
@@ -26,6 +26,9 @@ export class CitedView extends ItemView {
   private expandedCitationIds = new Set<string>();
   /** Turn sections default open; this tracks the ones collapsed. */
   private collapsedTurnIds = new Set<string>();
+  /** To spot a new answer (or another conversation) arriving. */
+  private seenConversationId: string | null = null;
+  private seenTurnCount = 0;
 
   constructor(leaf: WorkspaceLeaf, private plugin: CitedPlugin) {
     super(leaf);
@@ -58,6 +61,9 @@ export class CitedView extends ItemView {
     this.expandedClaimIds.add(claimId);
     const turn = this.plugin.conversationStore.getConversation().turns.find((t) => t.claims.some((c) => c.id === claimId));
     if (turn) this.collapsedTurnIds.delete(turn.turnId);
+    const claim = turn?.claims.find((c) => c.id === claimId);
+    const first = claim?.citations[0];
+    if (first && !claim.citations.some((c) => this.expandedCitationIds.has(c.id))) this.expandedCitationIds.add(first.id);
     this.render();
     const row = this.contentEl.querySelector<HTMLElement>(`[data-claim-id="${CSS.escape(claimId)}"]`);
     row?.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -73,6 +79,7 @@ export class CitedView extends ItemView {
 
     const conversation = this.plugin.conversationStore.getConversation();
     const turnsWithClaims = conversation.turns.filter((t) => t.claims.length > 0);
+    this.collapseEarlierTurns(conversation.id, turnsWithClaims);
 
     if (turnsWithClaims.length === 0) {
       const empty = container.createDiv({ cls: "cited-empty" });
@@ -85,6 +92,20 @@ export class CitedView extends ItemView {
     container.scrollTop = scrollTop;
   };
 
+  /** Only the latest answer's sources start open: when a new answer
+   *  arrives, or another conversation is opened, earlier ones collapse. */
+  private collapseEarlierTurns(conversationId: string, turns: CitedAnswer[]): void {
+    const changedConversation = conversationId !== this.seenConversationId;
+    if (changedConversation || turns.length > this.seenTurnCount) {
+      if (changedConversation) this.collapsedTurnIds.clear();
+      for (const turn of turns.slice(0, -1)) this.collapsedTurnIds.add(turn.turnId);
+      const latest = turns[turns.length - 1];
+      if (latest) this.collapsedTurnIds.delete(latest.turnId);
+    }
+    this.seenConversationId = conversationId;
+    this.seenTurnCount = turns.length;
+  }
+
   /** One collapsible section per question, so a long conversation doesn't
    *  turn into one undifferentiated list. */
   private renderTurn(container: HTMLElement, turn: CitedAnswer): void {
@@ -93,7 +114,7 @@ export class CitedView extends ItemView {
     const header = section.createEl("button", { cls: "cited-section-header", attr: { type: "button" } });
     setIcon(header.createSpan({ cls: "cited-chevron" }), "chevron-right");
     const text = header.createDiv({ cls: "cited-section-text" });
-    text.createDiv({ cls: "cited-section-question", text: turn.question });
+    text.createDiv({ cls: "cited-section-question", text: turn.question, attr: { title: turn.question } });
 
     const citations = turn.claims.flatMap((c) => c.citations);
     const fileCount = new Set(citations.map((c) => c.file)).size;
@@ -129,15 +150,15 @@ export class CitedView extends ItemView {
     summary.createSpan({ cls: "cited-claim-number", text: String(n) });
     const info = summary.createDiv({ cls: "cited-claim-info" });
     info.createDiv({ cls: "cited-claim-text", text: stripMarkdown(claim.text) });
-    const fileCount = new Set(claim.citations.map((c) => c.file)).size;
-    const notFound = claim.citations.filter((c) => c.demoted).length;
+    // How well the claim is backed, at a glance: its weakest citation.
     const deleted = claim.citations.filter((c) => c.missing).length;
     const changed = claim.citations.filter((c) => c.stale && !c.missing).length;
     const meta = info.createDiv({ cls: "cited-claim-meta" });
-    meta.appendText(`${fileCount} ${fileCount === 1 ? "file" : "files"}`);
-    if (notFound) meta.createSpan({ cls: "is-warning", text: ` · ${notFound} quote${notFound === 1 ? "" : "s"} not found` });
-    if (changed) meta.createSpan({ cls: "is-warning", text: ` · ${changed} source${changed === 1 ? "" : "s"} changed` });
-    if (deleted) meta.createSpan({ cls: "is-warning", text: ` · ${deleted} source${deleted === 1 ? "" : "s"} deleted` });
+    renderKindBadge(meta, weakestKind(claim.citations));
+    const count = claim.citations.length;
+    if (count > 1) meta.createSpan({ text: `${count} sources` });
+    if (changed) meta.createSpan({ cls: "cited-warning", text: `${changed} changed` });
+    if (deleted) meta.createSpan({ cls: "cited-warning", text: `${deleted} deleted` });
     setIcon(summary.createSpan({ cls: "cited-chevron" }), "chevron-right");
 
     const body = row.createDiv({ cls: "cited-claim-body" });
@@ -151,7 +172,13 @@ export class CitedView extends ItemView {
       else this.expandedClaimIds.delete(claim.id);
       row.toggleClass("is-expanded", next);
       disclosure(summary, body, next);
-      if (next) this.plugin.conversationStore.revealClaim(claim.id);
+      if (!next) return;
+      // Opening a claim goes straight to its evidence: the first passage
+      // opens too, unless one of its passages already is.
+      if (!claim.citations.some((c) => this.expandedCitationIds.has(c.id))) {
+        body.querySelector<HTMLElement>(".cited-citation-toggle")?.click();
+      }
+      this.plugin.conversationStore.revealClaim(claim.id);
     });
   }
 
@@ -160,10 +187,10 @@ export class CitedView extends ItemView {
     const row = container.createDiv({ cls: "cited-citation" });
     const head = row.createDiv({ cls: "cited-citation-head" });
 
-    const toggle = head.createEl("button", { cls: "cited-citation-toggle", attr: { type: "button", "aria-label": "Show passage" } });
+    const name = citation.file.split("/").pop() ?? citation.file;
+    const toggle = head.createEl("button", { cls: "cited-citation-toggle", attr: { type: "button", "aria-label": `Passage from ${name}` } });
     setIcon(toggle, "chevron-right");
 
-    const name = citation.file.split("/").pop() ?? citation.file;
     const folder = citation.file.includes("/") ? citation.file.slice(0, citation.file.lastIndexOf("/")) : "";
     const link = head.createEl("button", { cls: "cited-file-link", attr: { type: "button", "aria-label": `Open ${citation.file} at the passage` } });
     link.createSpan({ cls: "cited-file-name", text: name });
@@ -182,12 +209,19 @@ export class CitedView extends ItemView {
 
     disclosure(toggle, body, expanded);
     row.toggleClass("is-expanded", expanded);
-    toggle.addEventListener("click", () => {
+    toggle.addEventListener("click", (e) => {
+      e.stopPropagation();
       const next = !this.expandedCitationIds.has(citation.id);
       if (next) this.expandedCitationIds.add(citation.id);
       else this.expandedCitationIds.delete(citation.id);
       row.toggleClass("is-expanded", next);
       disclosure(toggle, body, next);
+    });
+    // The whole row toggles the passage; the file name and the open button
+    // keep their own actions.
+    head.addEventListener("click", (e) => {
+      if ((e.target as HTMLElement).closest(".cited-file-link, .cited-open")) return;
+      toggle.click();
     });
   }
 }

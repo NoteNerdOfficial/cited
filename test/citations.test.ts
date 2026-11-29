@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseVaultAnswer, STORED_CONTEXT_CHARS } from "../src/claude/parseAnswer";
-import { buildFootnotedMarkdown, citationLine, claimNumbers, findClaimSpans, sentenceCoverage, tallyCitations } from "../src/citations/markers";
+import { buildFootnotedMarkdown, citationLine, claimNumbers, findClaimSpans, sentenceCoverage, tallyCitations, weakestKind } from "../src/citations/markers";
 import { migrateConversation } from "../src/state/ConversationStore";
 import type { Claim, Conversation } from "../src/model";
 
@@ -154,7 +154,7 @@ describe("sentenceCoverage", () => {
 });
 
 describe("tallyCitations", () => {
-  it("separates quotes not found from paraphrases", () => {
+  it("separates quotes not found and unlocated paraphrases from located ones", () => {
     const base = { file: "a.md", excerpt: "", sourceText: "", location: null, capturedMtime: null, stale: false };
     const tally = tallyCitations({
       turnId: "t",
@@ -170,11 +170,23 @@ describe("tallyCitations", () => {
             { ...base, id: "1", type: "quote", verified: true },
             { ...base, id: "2", type: "inferred", verified: true },
             { ...base, id: "3", type: "inferred", verified: false, demoted: true },
+            { ...base, id: "4", type: "inferred", verified: false },
           ],
         },
       ],
     });
-    expect(tally).toEqual({ quoted: 1, inferred: 1, notFound: 1, files: 1 });
+    expect(tally).toEqual({ quoted: 1, inferred: 1, unlocated: 1, notFound: 1, files: 1 });
+  });
+});
+
+describe("weakestKind", () => {
+  it("ranks quote not found below unlocated below inferred below quoted", () => {
+    const base = { file: "a.md", excerpt: "", sourceText: "", location: null, capturedMtime: null, stale: false };
+    const quoted = { ...base, id: "1", type: "quote" as const, verified: true };
+    const unlocated = { ...base, id: "2", type: "inferred" as const, verified: false };
+    expect(weakestKind([quoted])).toBe("quoted");
+    expect(weakestKind([quoted, unlocated])).toBe("unlocated");
+    expect(weakestKind([unlocated, { ...unlocated, id: "3", demoted: true }])).toBe("quote not found");
   });
 });
 

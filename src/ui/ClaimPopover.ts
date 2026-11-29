@@ -7,25 +7,37 @@ const SHOW_DELAY_MS = 250;
 const HIDE_DELAY_MS = 200;
 
 /**
- * Hover card for an inline claim marker: the claim's sources with their
- * highlighted excerpts, so a claim can be checked without looking over at
- * the sources panel. Stays open while the pointer is over it, so a source
- * can be clicked to open it at the passage.
+ * Sources card for an inline claim marker: the claim's sources with their
+ * highlighted passages, so a claim can be checked without looking over at
+ * the sources panel. Hover (or focus) previews it; Enter, Space or
+ * ArrowDown on the marker opens it with focus inside, Esc closes it and
+ * returns focus to the marker. It stays open while the pointer or focus is
+ * in it, so a source can be opened at its passage.
  */
 export class ClaimPopover {
   private el: HTMLElement | null = null;
+  private anchor: HTMLElement | null = null;
   private showTimer: number | null = null;
   private hideTimer: number | null = null;
 
-  constructor(private app: App) {}
+  constructor(private app: App, private onShowInPanel: (claimId: string) => void) {}
 
   scheduleShow(anchor: HTMLElement, claim: Claim, n: number): void {
     this.cancelHide();
+    if (this.el && this.anchor === anchor) return;
     if (this.showTimer !== null) window.clearTimeout(this.showTimer);
     this.showTimer = window.setTimeout(() => {
       this.showTimer = null;
       this.show(anchor, claim, n);
     }, SHOW_DELAY_MS);
+  }
+
+  /** Opens straight away and moves keyboard focus into the card. */
+  open(anchor: HTMLElement, claim: Claim, n: number): void {
+    if (this.showTimer !== null) window.clearTimeout(this.showTimer);
+    this.showTimer = null;
+    if (!this.el || this.anchor !== anchor) this.show(anchor, claim, n);
+    this.el?.querySelector<HTMLElement>("button")?.focus();
   }
 
   scheduleHide(): void {
@@ -39,6 +51,8 @@ export class ClaimPopover {
     this.cancelHide();
     this.el?.remove();
     this.el = null;
+    this.anchor?.removeAttribute("aria-expanded");
+    this.anchor = null;
   }
 
   private cancelHide(): void {
@@ -50,9 +64,22 @@ export class ClaimPopover {
     this.hide();
     const doc = anchor.doc;
     const el = doc.body.createDiv({ cls: "cited-popover" });
-    el.setAttribute("role", "tooltip");
+    el.setAttribute("role", "dialog");
+    el.setAttribute("aria-label", `Sources for claim ${n}`);
     el.addEventListener("mouseenter", () => this.cancelHide());
     el.addEventListener("mouseleave", () => this.scheduleHide());
+    el.addEventListener("focusin", () => this.cancelHide());
+    el.addEventListener("focusout", (e) => {
+      const next = e.relatedTarget as Node | null;
+      if (!next || (!el.contains(next) && next !== anchor)) this.scheduleHide();
+    });
+    el.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.hide();
+      anchor.focus();
+    });
 
     el.createDiv({ cls: "cited-popover-title", text: `Claim ${n} · ${claim.citations.length === 1 ? "1 source" : `${claim.citations.length} sources`}` });
     for (const citation of claim.citations) {
@@ -68,16 +95,33 @@ export class ClaimPopover {
       renderBadges(head, citation);
       renderExcerpt(row, citation, 60);
     }
-    this.el = el;
+    const panel = el.createEl("button", { cls: "cited-popover-panel", text: "Show in sources panel", attr: { type: "button" } });
+    panel.addEventListener("click", () => {
+      this.hide();
+      this.onShowInPanel(claim.id);
+    });
 
+    this.el = el;
+    this.anchor = anchor;
+    anchor.setAttribute("aria-expanded", "true");
+    this.position(el, anchor);
+  }
+
+  /** Below the marker, or above it when the marker sits in the lower half
+   *  of the window (e.g. chat in a bottom pane), so the card doesn't cover
+   *  the question box. */
+  private position(el: HTMLElement, anchor: HTMLElement): void {
     const a = anchor.getBoundingClientRect();
-    const win = doc.win;
+    const win = anchor.doc.win;
     const width = Math.min(380, win.innerWidth - 16);
     el.style.width = `${width}px`;
-    const left = Math.min(Math.max(8, a.left + a.width / 2 - width / 2), win.innerWidth - width - 8);
-    el.style.left = `${left}px`;
+    el.style.left = `${Math.min(Math.max(8, a.left + a.width / 2 - width / 2), win.innerWidth - width - 8)}px`;
     const height = el.offsetHeight;
+    const above = a.top - height - 6;
     const below = a.bottom + 6;
-    el.style.top = `${below + height > win.innerHeight - 8 ? Math.max(8, a.top - height - 6) : below}px`;
+    const preferAbove = a.top > win.innerHeight / 2;
+    const fitsAbove = above >= 8;
+    const fitsBelow = below + height <= win.innerHeight - 8;
+    el.style.top = `${(preferAbove && fitsAbove) || !fitsBelow ? Math.max(8, above) : below}px`;
   }
 }

@@ -1651,10 +1651,22 @@ function citationLine(citation, link) {
   const excerpt = citation.excerpt.replace(/\s+/g, " ").trim();
   return `${link} \u2014 "${excerpt}" (${citationKindLabel(citation)})`;
 }
-function citationKindLabel(citation) {
+function citationKind(citation) {
   if (citation.demoted)
     return "quote not found";
+  if (!citation.verified)
+    return "unlocated";
   return citation.type === "quote" ? "quoted" : "inferred";
+}
+var KIND_ORDER = ["quoted", "inferred", "unlocated", "quote not found"];
+function weakestKind(citations) {
+  let weakest = 0;
+  for (const c of citations)
+    weakest = Math.max(weakest, KIND_ORDER.indexOf(citationKind(c)));
+  return KIND_ORDER[weakest];
+}
+function citationKindLabel(citation) {
+  return citationKind(citation);
 }
 function sentenceRanges(text) {
   const ranges = [];
@@ -1663,22 +1675,25 @@ function sentenceRanges(text) {
   while (m = pattern.exec(text)) {
     if (m[0].trim().length >= 20)
       ranges.push({ from: m.index, to: m.index + m[0].length });
-    if (m[0].length === 0)
-      pattern.lastIndex++;
   }
   return ranges;
 }
-function sentenceCoverage(text, spans) {
-  const sentences = sentenceRanges(text);
-  const covered = sentences.filter((s) => spans.some((span) => span.start < s.to && span.end > s.from)).length;
-  return { covered, total: sentences.length };
+function sentenceCoverageRanges(text, spans) {
+  const covered = [];
+  const uncovered = [];
+  for (const s of sentenceRanges(text)) {
+    (spans.some((span) => span.start < s.to && span.end > s.from) ? covered : uncovered).push(s);
+  }
+  return { covered, uncovered };
 }
 function tallyCitations(turn) {
   const citations = turn.claims.flatMap((c) => c.citations);
+  const count = (kind) => citations.filter((c) => citationKind(c) === kind).length;
   return {
-    quoted: citations.filter((c) => !c.demoted && c.type === "quote").length,
-    inferred: citations.filter((c) => !c.demoted && c.type === "inferred").length,
-    notFound: citations.filter((c) => c.demoted).length,
+    quoted: count("quoted"),
+    inferred: count("inferred"),
+    unlocated: count("unlocated"),
+    notFound: count("quote not found"),
     files: new Set(citations.map((c) => c.file)).size
   };
 }
@@ -1731,7 +1746,12 @@ function dropMarks(text) {
 function renderExcerpt(container, citation, context) {
   const el = container.createDiv({ cls: "cited-excerpt" });
   if (!citation.location) {
-    el.setText(dropMarks(citation.excerpt));
+    el.addClass("is-unlocated");
+    el.createDiv({
+      cls: "cited-excerpt-note",
+      text: citation.demoted ? "Not in the note as quoted. This is Claude's wording:" : "Passage not found in the note. This is Claude's wording:"
+    });
+    el.createDiv({ cls: "cited-excerpt-claimed", text: dropMarks(citation.excerpt) });
     return el;
   }
   const { from, to } = citation.location;
@@ -1747,24 +1767,25 @@ function renderExcerpt(container, citation, context) {
     el.appendText(after);
   return el;
 }
-var BADGE_HELP = {
-  quoted: "Found word for word in the note Claude read.",
-  inferred: "A paraphrase or synthesis of the passage, not a word-for-word quote.",
-  "quote not found": "Claude called this a quote, but it isn't in what Claude read. Check it before relying on it."
+var BADGE = {
+  quoted: { cls: "is-quote", help: "Found word for word in the note Claude read." },
+  inferred: { cls: "is-inferred", help: "A paraphrase of a passage found in the note." },
+  unlocated: { cls: "is-unlocated", help: "A paraphrase, but the passage it draws on couldn't be found in the note. Check it before relying on it." },
+  "quote not found": { cls: "is-not-found", help: "Claude called this a quote, but it isn't in what Claude read. Check it before relying on it." }
 };
 function renderBadges(container, citation) {
-  var _a;
-  const kind = citationKindLabel(citation);
-  const cls = kind === "quoted" ? "is-quote" : kind === "inferred" ? "is-inferred" : "is-not-found";
-  badge(container, cls, kind, (_a = BADGE_HELP[kind]) != null ? _a : "");
+  renderKindBadge(container, citationKind(citation));
   if (citation.missing)
     badge(container, "is-warning", "deleted", "This note has been deleted or moved out of the vault since.");
   else if (citation.stale)
     badge(container, "is-warning", "changed", "This note has been edited since it was cited; the passage may differ now.");
 }
+function renderKindBadge(container, kind) {
+  badge(container, BADGE[kind].cls, kind, BADGE[kind].help);
+}
 function badge(container, cls, text, help) {
   const el = container.createSpan({ cls: `cited-badge ${cls}`, text });
-  el.setAttribute("aria-label", help);
+  el.setAttribute("title", help);
 }
 function iconButton(container, icon, label, cls = "") {
   const button = container.createEl("button", { cls: `cited-icon-btn clickable-icon ${cls}`.trim(), attr: { "aria-label": label, type: "button" } });
@@ -1791,11 +1812,18 @@ var CitedView = class extends import_obsidian3.ItemView {
     this.expandedCitationIds = /* @__PURE__ */ new Set();
     /** Turn sections default open; this tracks the ones collapsed. */
     this.collapsedTurnIds = /* @__PURE__ */ new Set();
+    /** To spot a new answer (or another conversation) arriving. */
+    this.seenConversationId = null;
+    this.seenTurnCount = 0;
     this.handleFocusClaim = (claimId) => {
       this.expandedClaimIds.add(claimId);
       const turn = this.plugin.conversationStore.getConversation().turns.find((t) => t.claims.some((c) => c.id === claimId));
       if (turn)
         this.collapsedTurnIds.delete(turn.turnId);
+      const claim = turn == null ? void 0 : turn.claims.find((c) => c.id === claimId);
+      const first = claim == null ? void 0 : claim.citations[0];
+      if (first && !claim.citations.some((c) => this.expandedCitationIds.has(c.id)))
+        this.expandedCitationIds.add(first.id);
       this.render();
       const row = this.contentEl.querySelector(`[data-claim-id="${CSS.escape(claimId)}"]`);
       row == null ? void 0 : row.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -1809,6 +1837,7 @@ var CitedView = class extends import_obsidian3.ItemView {
       container.addClass("cited-view");
       const conversation = this.plugin.conversationStore.getConversation();
       const turnsWithClaims = conversation.turns.filter((t) => t.claims.length > 0);
+      this.collapseEarlierTurns(conversation.id, turnsWithClaims);
       if (turnsWithClaims.length === 0) {
         const empty = container.createDiv({ cls: "cited-empty" });
         empty.createDiv({ cls: "cited-empty-title", text: "Sources" });
@@ -1838,6 +1867,22 @@ var CitedView = class extends import_obsidian3.ItemView {
     this.plugin.conversationStore.off("change", this.render);
     this.plugin.conversationStore.off("focus-claim", this.handleFocusClaim);
   }
+  /** Only the latest answer's sources start open: when a new answer
+   *  arrives, or another conversation is opened, earlier ones collapse. */
+  collapseEarlierTurns(conversationId, turns) {
+    const changedConversation = conversationId !== this.seenConversationId;
+    if (changedConversation || turns.length > this.seenTurnCount) {
+      if (changedConversation)
+        this.collapsedTurnIds.clear();
+      for (const turn of turns.slice(0, -1))
+        this.collapsedTurnIds.add(turn.turnId);
+      const latest = turns[turns.length - 1];
+      if (latest)
+        this.collapsedTurnIds.delete(latest.turnId);
+    }
+    this.seenConversationId = conversationId;
+    this.seenTurnCount = turns.length;
+  }
   /** One collapsible section per question, so a long conversation doesn't
    *  turn into one undifferentiated list. */
   renderTurn(container, turn) {
@@ -1847,7 +1892,7 @@ var CitedView = class extends import_obsidian3.ItemView {
     const header = section.createEl("button", { cls: "cited-section-header", attr: { type: "button" } });
     (0, import_obsidian3.setIcon)(header.createSpan({ cls: "cited-chevron" }), "chevron-right");
     const text = header.createDiv({ cls: "cited-section-text" });
-    text.createDiv({ cls: "cited-section-question", text: turn.question });
+    text.createDiv({ cls: "cited-section-question", text: turn.question, attr: { title: turn.question } });
     const citations = turn.claims.flatMap((c) => c.citations);
     const fileCount = new Set(citations.map((c) => c.file)).size;
     const meta = [
@@ -1884,18 +1929,17 @@ var CitedView = class extends import_obsidian3.ItemView {
     summary.createSpan({ cls: "cited-claim-number", text: String(n) });
     const info = summary.createDiv({ cls: "cited-claim-info" });
     info.createDiv({ cls: "cited-claim-text", text: stripMarkdown(claim.text) });
-    const fileCount = new Set(claim.citations.map((c) => c.file)).size;
-    const notFound = claim.citations.filter((c) => c.demoted).length;
     const deleted = claim.citations.filter((c) => c.missing).length;
     const changed = claim.citations.filter((c) => c.stale && !c.missing).length;
     const meta = info.createDiv({ cls: "cited-claim-meta" });
-    meta.appendText(`${fileCount} ${fileCount === 1 ? "file" : "files"}`);
-    if (notFound)
-      meta.createSpan({ cls: "is-warning", text: ` \xB7 ${notFound} quote${notFound === 1 ? "" : "s"} not found` });
+    renderKindBadge(meta, weakestKind(claim.citations));
+    const count = claim.citations.length;
+    if (count > 1)
+      meta.createSpan({ text: `${count} sources` });
     if (changed)
-      meta.createSpan({ cls: "is-warning", text: ` \xB7 ${changed} source${changed === 1 ? "" : "s"} changed` });
+      meta.createSpan({ cls: "cited-warning", text: `${changed} changed` });
     if (deleted)
-      meta.createSpan({ cls: "is-warning", text: ` \xB7 ${deleted} source${deleted === 1 ? "" : "s"} deleted` });
+      meta.createSpan({ cls: "cited-warning", text: `${deleted} deleted` });
     (0, import_obsidian3.setIcon)(summary.createSpan({ cls: "cited-chevron" }), "chevron-right");
     const body = row.createDiv({ cls: "cited-claim-body" });
     for (const citation of claim.citations)
@@ -1903,6 +1947,7 @@ var CitedView = class extends import_obsidian3.ItemView {
     row.toggleClass("is-expanded", expanded);
     disclosure(summary, body, expanded);
     summary.addEventListener("click", () => {
+      var _a;
       const next = !this.expandedClaimIds.has(claim.id);
       if (next)
         this.expandedClaimIds.add(claim.id);
@@ -1910,8 +1955,12 @@ var CitedView = class extends import_obsidian3.ItemView {
         this.expandedClaimIds.delete(claim.id);
       row.toggleClass("is-expanded", next);
       disclosure(summary, body, next);
-      if (next)
-        this.plugin.conversationStore.revealClaim(claim.id);
+      if (!next)
+        return;
+      if (!claim.citations.some((c) => this.expandedCitationIds.has(c.id))) {
+        (_a = body.querySelector(".cited-citation-toggle")) == null ? void 0 : _a.click();
+      }
+      this.plugin.conversationStore.revealClaim(claim.id);
     });
   }
   renderCitation(container, citation) {
@@ -1919,9 +1968,9 @@ var CitedView = class extends import_obsidian3.ItemView {
     const expanded = this.expandedCitationIds.has(citation.id);
     const row = container.createDiv({ cls: "cited-citation" });
     const head = row.createDiv({ cls: "cited-citation-head" });
-    const toggle = head.createEl("button", { cls: "cited-citation-toggle", attr: { type: "button", "aria-label": "Show passage" } });
-    (0, import_obsidian3.setIcon)(toggle, "chevron-right");
     const name = (_a = citation.file.split("/").pop()) != null ? _a : citation.file;
+    const toggle = head.createEl("button", { cls: "cited-citation-toggle", attr: { type: "button", "aria-label": `Passage from ${name}` } });
+    (0, import_obsidian3.setIcon)(toggle, "chevron-right");
     const folder = citation.file.includes("/") ? citation.file.slice(0, citation.file.lastIndexOf("/")) : "";
     const link = head.createEl("button", { cls: "cited-file-link", attr: { type: "button", "aria-label": `Open ${citation.file} at the passage` } });
     link.createSpan({ cls: "cited-file-name", text: name });
@@ -1938,7 +1987,8 @@ var CitedView = class extends import_obsidian3.ItemView {
     renderExcerpt(body, citation, EXCERPT_CONTEXT);
     disclosure(toggle, body, expanded);
     row.toggleClass("is-expanded", expanded);
-    toggle.addEventListener("click", () => {
+    toggle.addEventListener("click", (e) => {
+      e.stopPropagation();
       const next = !this.expandedCitationIds.has(citation.id);
       if (next)
         this.expandedCitationIds.add(citation.id);
@@ -1946,6 +1996,11 @@ var CitedView = class extends import_obsidian3.ItemView {
         this.expandedCitationIds.delete(citation.id);
       row.toggleClass("is-expanded", next);
       disclosure(toggle, body, next);
+    });
+    head.addEventListener("click", (e) => {
+      if (e.target.closest(".cited-file-link, .cited-open"))
+        return;
+      toggle.click();
     });
   }
 };
@@ -1973,17 +2028,30 @@ function decorateAnswer(container, turn, numbers, handlers) {
   const nodes = collectTextNodes(container);
   const rendered = nodes.map((r) => r.node.data).join("");
   const spans = findClaimSpans(rendered, turn.claims);
-  const coverage = sentenceCoverage(rendered, spans);
-  const ranges = /* @__PURE__ */ new Map();
-  for (const span of spans) {
-    const start = pointAt(nodes, span.start, false);
-    const end = pointAt(nodes, span.end, true);
+  const sentences = sentenceCoverageRanges(rendered, spans);
+  const coverage = { covered: sentences.covered.length, total: sentences.covered.length + sentences.uncovered.length };
+  const domRange = (from, to) => {
+    const start = pointAt(nodes, from, false);
+    const end = pointAt(nodes, to, true);
     if (!start || !end)
-      continue;
+      return null;
     const range = container.doc.createRange();
     range.setStart(start.node, start.offset);
     range.setEnd(end.node, end.offset);
-    ranges.set(span.claim.id, range);
+    return range;
+  };
+  const ranges = /* @__PURE__ */ new Map();
+  for (const span of spans) {
+    const range = domRange(span.start, span.end);
+    if (range)
+      ranges.set(span.claim.id, range);
+  }
+  const unsourced = [];
+  for (const sentence of sentences.uncovered) {
+    const lead = rendered.slice(sentence.from, sentence.to).search(/\S/);
+    const range = domRange(sentence.from + Math.max(0, lead), sentence.to);
+    if (range)
+      unsourced.push(range);
   }
   for (const span of [...spans].sort((a, b) => b.end - a.end)) {
     const range = ranges.get(span.claim.id);
@@ -1995,17 +2063,18 @@ function decorateAnswer(container, turn, numbers, handlers) {
     marker.textContent = String(n);
     marker.tabIndex = 0;
     marker.setAttribute("role", "button");
-    marker.setAttribute("aria-label", `Sources for claim ${n}`);
+    marker.setAttribute("aria-label", `Claim ${n}: show its sources`);
+    marker.setAttribute("aria-haspopup", "dialog");
     marker.dataset.claimId = span.claim.id;
     marker.addEventListener("click", (e) => {
       e.preventDefault();
       handlers.onActivate(span.claim.id, marker);
     });
     marker.addEventListener("keydown", (e) => {
-      if (e.key !== "Enter" && e.key !== " ")
+      if (e.key !== "Enter" && e.key !== " " && e.key !== "ArrowDown")
         return;
       e.preventDefault();
-      handlers.onActivate(span.claim.id, marker);
+      handlers.onOpen(span.claim.id, marker);
     });
     marker.addEventListener("mouseenter", () => handlers.onHover(span.claim.id, marker));
     marker.addEventListener("focus", () => handlers.onHover(span.claim.id, marker));
@@ -2015,7 +2084,7 @@ function decorateAnswer(container, turn, numbers, handlers) {
     at.setStart(range.endContainer, range.endOffset);
     at.insertNode(marker);
   }
-  return { ranges, coverage };
+  return { ranges, unsourced, coverage };
 }
 
 // src/export/exportToNote.ts
@@ -2166,20 +2235,34 @@ var FolderSuggest = class extends import_obsidian5.AbstractInputSuggest {
 var SHOW_DELAY_MS = 250;
 var HIDE_DELAY_MS = 200;
 var ClaimPopover = class {
-  constructor(app) {
+  constructor(app, onShowInPanel) {
     this.app = app;
+    this.onShowInPanel = onShowInPanel;
     this.el = null;
+    this.anchor = null;
     this.showTimer = null;
     this.hideTimer = null;
   }
   scheduleShow(anchor, claim, n) {
     this.cancelHide();
+    if (this.el && this.anchor === anchor)
+      return;
     if (this.showTimer !== null)
       window.clearTimeout(this.showTimer);
     this.showTimer = window.setTimeout(() => {
       this.showTimer = null;
       this.show(anchor, claim, n);
     }, SHOW_DELAY_MS);
+  }
+  /** Opens straight away and moves keyboard focus into the card. */
+  open(anchor, claim, n) {
+    var _a, _b;
+    if (this.showTimer !== null)
+      window.clearTimeout(this.showTimer);
+    this.showTimer = null;
+    if (!this.el || this.anchor !== anchor)
+      this.show(anchor, claim, n);
+    (_b = (_a = this.el) == null ? void 0 : _a.querySelector("button")) == null ? void 0 : _b.focus();
   }
   scheduleHide() {
     if (this.showTimer !== null)
@@ -2189,10 +2272,12 @@ var ClaimPopover = class {
     this.hideTimer = window.setTimeout(() => this.hide(), HIDE_DELAY_MS);
   }
   hide() {
-    var _a;
+    var _a, _b;
     this.cancelHide();
     (_a = this.el) == null ? void 0 : _a.remove();
     this.el = null;
+    (_b = this.anchor) == null ? void 0 : _b.removeAttribute("aria-expanded");
+    this.anchor = null;
   }
   cancelHide() {
     if (this.hideTimer !== null)
@@ -2204,9 +2289,24 @@ var ClaimPopover = class {
     this.hide();
     const doc = anchor.doc;
     const el = doc.body.createDiv({ cls: "cited-popover" });
-    el.setAttribute("role", "tooltip");
+    el.setAttribute("role", "dialog");
+    el.setAttribute("aria-label", `Sources for claim ${n}`);
     el.addEventListener("mouseenter", () => this.cancelHide());
     el.addEventListener("mouseleave", () => this.scheduleHide());
+    el.addEventListener("focusin", () => this.cancelHide());
+    el.addEventListener("focusout", (e) => {
+      const next = e.relatedTarget;
+      if (!next || !el.contains(next) && next !== anchor)
+        this.scheduleHide();
+    });
+    el.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape")
+        return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.hide();
+      anchor.focus();
+    });
     el.createDiv({ cls: "cited-popover-title", text: `Claim ${n} \xB7 ${claim.citations.length === 1 ? "1 source" : `${claim.citations.length} sources`}` });
     for (const citation of claim.citations) {
       const row = el.createDiv({ cls: "cited-popover-source" });
@@ -2221,16 +2321,32 @@ var ClaimPopover = class {
       renderBadges(head, citation);
       renderExcerpt(row, citation, 60);
     }
+    const panel = el.createEl("button", { cls: "cited-popover-panel", text: "Show in sources panel", attr: { type: "button" } });
+    panel.addEventListener("click", () => {
+      this.hide();
+      this.onShowInPanel(claim.id);
+    });
     this.el = el;
+    this.anchor = anchor;
+    anchor.setAttribute("aria-expanded", "true");
+    this.position(el, anchor);
+  }
+  /** Below the marker, or above it when the marker sits in the lower half
+   *  of the window (e.g. chat in a bottom pane), so the card doesn't cover
+   *  the question box. */
+  position(el, anchor) {
     const a = anchor.getBoundingClientRect();
-    const win = doc.win;
+    const win = anchor.doc.win;
     const width = Math.min(380, win.innerWidth - 16);
     el.style.width = `${width}px`;
-    const left = Math.min(Math.max(8, a.left + a.width / 2 - width / 2), win.innerWidth - width - 8);
-    el.style.left = `${left}px`;
+    el.style.left = `${Math.min(Math.max(8, a.left + a.width / 2 - width / 2), win.innerWidth - width - 8)}px`;
     const height = el.offsetHeight;
+    const above = a.top - height - 6;
     const below = a.bottom + 6;
-    el.style.top = `${below + height > win.innerHeight - 8 ? Math.max(8, a.top - height - 6) : below}px`;
+    const preferAbove = a.top > win.innerHeight / 2;
+    const fitsAbove = above >= 8;
+    const fitsBelow = below + height <= win.innerHeight - 8;
+    el.style.top = `${preferAbove && fitsAbove || !fitsBelow ? Math.max(8, above) : below}px`;
   }
 };
 
@@ -2431,6 +2547,7 @@ var LIVE_RENDER_MS = 80;
 var PREWARM_AFTER_RENDER_MS = 300;
 var PREWARM_AFTER_TYPING_MS = 900;
 var FOCUS_HIGHLIGHT_MS = 2500;
+var LOW_COVERAGE = 0.6;
 var LIVE_STEPS_SHOWN = 5;
 var EXAMPLE_QUESTIONS = [
   "Summarize what my notes say about \u2026",
@@ -2492,6 +2609,7 @@ var ChatView = class extends import_obsidian8.ItemView {
     this.restoredRequest = null;
     this.sourced = null;
     this.focused = null;
+    this.unsourced = null;
     // ---- History ----
     this.render = () => {
       const store = this.plugin.conversationStore;
@@ -2561,7 +2679,10 @@ var ChatView = class extends import_obsidian8.ItemView {
       }
       this.scheduleLiveRender();
     };
-    this.popover = new ClaimPopover(this.app);
+    this.popover = new ClaimPopover(this.app, (claimId) => {
+      this.plugin.conversationStore.focusClaim(claimId);
+      this.flashClaim(claimId);
+    });
   }
   getViewType() {
     return CHAT_VIEW_TYPE;
@@ -2599,6 +2720,7 @@ var ChatView = class extends import_obsidian8.ItemView {
     const registry = this.contentEl.win.CSS.highlights;
     registry == null ? void 0 : registry.delete("cited-sourced");
     registry == null ? void 0 : registry.delete("cited-focus");
+    registry == null ? void 0 : registry.delete("cited-unsourced");
     if (this.prewarmTimer !== null)
       window.clearTimeout(this.prewarmTimer);
     if (this.focusTimer !== null)
@@ -2628,18 +2750,22 @@ var ChatView = class extends import_obsidian8.ItemView {
       return;
     this.sourced = new win.Highlight();
     this.focused = new win.Highlight();
+    this.unsourced = new win.Highlight();
     win.CSS.highlights.set("cited-sourced", this.sourced);
     win.CSS.highlights.set("cited-focus", this.focused);
+    win.CSS.highlights.set("cited-unsourced", this.unsourced);
   }
   clearTurns() {
-    var _a, _b;
+    var _a, _b, _c;
     for (const turn of this.turns.values()) {
       this.removeChild(turn.component);
       for (const range of turn.ranges.values())
         (_a = this.sourced) == null ? void 0 : _a.delete(range);
+      for (const range of turn.unsourced)
+        (_b = this.unsourced) == null ? void 0 : _b.delete(range);
     }
     this.turns.clear();
-    (_b = this.focused) == null ? void 0 : _b.clear();
+    (_c = this.focused) == null ? void 0 : _c.clear();
   }
   buildEmptyState() {
     const el = createDiv({ cls: "cited-empty" });
@@ -2658,7 +2784,10 @@ var ChatView = class extends import_obsidian8.ItemView {
           this.inputEl.setSelectionRange(gap, gap + 1);
       });
     }
-    el.createEl("p", { cls: "cited-empty-hint", text: "Use the folder field below to ask about one folder only." });
+    el.createEl("p", {
+      cls: "cited-empty-hint",
+      text: "To ask about one folder only, type it in the folder field, or use the target button for the current note's folder."
+    });
     return el;
   }
   buildError(error) {
@@ -2677,7 +2806,7 @@ var ChatView = class extends import_obsidian8.ItemView {
       return cached;
     const component = new import_obsidian8.Component();
     this.addChild(component);
-    const rendered = { el: createDiv({ cls: "cited-turn" }), component, ranges: /* @__PURE__ */ new Map() };
+    const rendered = { el: createDiv({ cls: "cited-turn" }), component, ranges: /* @__PURE__ */ new Map(), unsourced: [] };
     this.turns.set(turn.turnId, rendered);
     const el = rendered.el;
     this.renderTurnMeta(el, turn.scopePath, turn.context);
@@ -2690,8 +2819,10 @@ var ChatView = class extends import_obsidian8.ItemView {
       });
     }
     const footer = el.createDiv({ cls: "cited-turn-footer" });
-    const summary = footer.createDiv({ cls: "cited-turn-summary" });
-    this.renderTurnActions(footer.createDiv({ cls: "cited-turn-actions" }), turn);
+    const verdict = footer.createDiv({ cls: "cited-verdict" });
+    const details = footer.createDiv({ cls: "cited-turn-details" });
+    const breakdown = details.createDiv({ cls: "cited-turn-breakdown" });
+    this.renderTurnActions(details.createDiv({ cls: "cited-turn-actions" }), turn);
     if ((_a = turn.steps) == null ? void 0 : _a.length)
       this.renderTrail(el, turn.steps);
     if (this.plugin.settings.showTimings && turn.timings) {
@@ -2712,12 +2843,20 @@ var ChatView = class extends import_obsidian8.ItemView {
           if (claim)
             this.popover.scheduleShow(marker, claim, (_a3 = numbers.get(claimId)) != null ? _a3 : 0);
         },
-        onHoverEnd: () => this.popover.scheduleHide()
+        onHoverEnd: () => this.popover.scheduleHide(),
+        onOpen: (claimId, marker) => {
+          var _a3;
+          const claim = turn.claims.find((c) => c.id === claimId);
+          if (claim)
+            this.popover.open(marker, claim, (_a3 = numbers.get(claimId)) != null ? _a3 : 0);
+        }
       });
       rendered.ranges = decorated.ranges;
+      rendered.unsourced = decorated.unsourced;
       for (const range of decorated.ranges.values())
         (_a2 = this.sourced) == null ? void 0 : _a2.add(range);
-      this.renderSummary(summary, turn, decorated.coverage);
+      this.renderVerdict(verdict, rendered, turn, decorated.coverage);
+      this.renderBreakdown(breakdown, turn);
     });
     return rendered;
   }
@@ -2730,35 +2869,69 @@ var ChatView = class extends import_obsidian8.ItemView {
     if (context)
       meta.createSpan({ cls: "cited-chip", text: contextLabel(context) });
   }
-  /** "6 of 9 sentences sourced · 12 quoted · 3 inferred · 1 quote not
-   *  found · 6 files": how much of the answer is backed, at a glance. */
-  renderSummary(el, turn, coverage) {
+  /** The answer's verdict, first thing under it: a small meter and "4 of
+   *  13 sentences sourced", in the warning colour when under
+   *  LOW_COVERAGE, with a toggle that tints the sentences nothing backs. */
+  renderVerdict(el, rendered, turn, coverage) {
+    el.empty();
+    const total = coverage.total;
+    const ratio = turn.claims.length === 0 ? 0 : total === 0 ? 1 : coverage.covered / total;
+    el.toggleClass("is-low", ratio < LOW_COVERAGE);
+    el.toggleClass("is-full", ratio >= 1);
+    const meter = el.createDiv({ cls: "cited-meter", attr: { "aria-hidden": "true" } });
+    meter.createDiv({ cls: "cited-meter-fill" }).style.width = `${Math.round(ratio * 100)}%`;
+    let text;
+    if (turn.claims.length === 0)
+      text = "Nothing in this answer is backed by a note";
+    else if (total === 0)
+      text = "Sourced";
+    else if (coverage.covered === total)
+      text = `All ${plural(total, "sentence")} sourced`;
+    else
+      text = `${coverage.covered} of ${plural(total, "sentence")} sourced`;
+    el.createSpan({ cls: "cited-verdict-text", text, attr: { title: "Underlined text is backed by a source; the rest isn't." } });
+    if (rendered.unsourced.length === 0 || turn.claims.length === 0)
+      return;
+    const toggle = el.createEl("button", { cls: "cited-verdict-toggle", attr: { type: "button", "aria-pressed": "false" } });
+    const update = (on) => {
+      var _a, _b;
+      toggle.setText(on ? "Hide unsourced" : "Show unsourced");
+      toggle.setAttribute("aria-pressed", String(on));
+      for (const range of rendered.unsourced) {
+        if (on)
+          (_a = this.unsourced) == null ? void 0 : _a.add(range);
+        else
+          (_b = this.unsourced) == null ? void 0 : _b.delete(range);
+      }
+    };
+    update(false);
+    toggle.addEventListener("click", () => update(toggle.getAttribute("aria-pressed") !== "true"));
+  }
+  /** The secondary detail: how the citations checked out, and a next step
+   *  when nothing did. */
+  renderBreakdown(el, turn) {
     el.empty();
     if (turn.claims.length === 0) {
-      el.addClass("is-warning");
-      el.setText(turn.droppedClaims ? "No sources: Claude's citations didn't check out against what it read." : "No sources: nothing in this answer is backed by a note.");
+      const why = turn.droppedClaims ? "Claude's citations didn't check out against what it read. " : "";
+      const next = turn.scopePath ? "Try other words for the topic, or search a wider folder." : "Try other words for the topic, or ask about a specific note.";
+      el.setText(`${why}${next}`);
       return;
     }
     const tally = tallyCitations(turn);
     const parts = [];
-    if (coverage.total > 0) {
-      parts.push({
-        text: `${coverage.covered} of ${plural(coverage.total, "sentence")} sourced`,
-        cls: coverage.covered < coverage.total ? "is-partial" : void 0,
-        help: "Underlined text is backed by a source; the rest isn't."
-      });
-    }
     if (tally.quoted)
       parts.push({ text: `${tally.quoted} quoted` });
     if (tally.inferred)
       parts.push({ text: `${tally.inferred} inferred` });
+    if (tally.unlocated)
+      parts.push({ text: `${tally.unlocated} unlocated`, cls: "cited-warning", help: "Paraphrases whose passage couldn't be found in the note." });
     if (tally.notFound)
-      parts.push({ text: `${tally.notFound} quote${tally.notFound === 1 ? "" : "s"} not found`, cls: "is-warning" });
+      parts.push({ text: `${tally.notFound} quote${tally.notFound === 1 ? "" : "s"} not found`, cls: "cited-warning" });
     parts.push({ text: plural(tally.files, "file") });
     if (turn.droppedClaims) {
       parts.push({
         text: `${plural(turn.droppedClaims, "claim")} dropped`,
-        cls: "is-warning",
+        cls: "cited-warning",
         help: "Claude cited notes it never opened (or outside the folder) for these; they were removed."
       });
     }
@@ -2767,20 +2940,20 @@ var ChatView = class extends import_obsidian8.ItemView {
         el.appendText(" \xB7 ");
       const span = el.createSpan({ text: part.text, cls: part.cls });
       if (part.help)
-        span.setAttribute("aria-label", part.help);
+        span.setAttribute("title", part.help);
     });
   }
   renderTurnActions(el, turn) {
-    const run = (action, what) => () => void action().catch((err) => new import_obsidian8.Notice(`Cited: ${what} failed: ${errorMessage(err)}`));
-    iconButton(el, "copy", "Copy with sources").addEventListener("click", run(() => copyAnswerWithCitations(this.app, turn), "copy"));
-    iconButton(el, "text-cursor-input", "Insert into the last note at the cursor").addEventListener(
-      "click",
-      run(() => insertAnswerAtCursor(this.app, turn), "insert")
-    );
-    iconButton(el, "file-plus-2", "Export to a new note").addEventListener(
-      "click",
-      run(() => exportAnswerToNote(this.app, turn, this.plugin.settings.citationsFolder), "export")
-    );
+    const run = (action2, what) => () => void action2().catch((err) => new import_obsidian8.Notice(`Cited: ${what} failed: ${errorMessage(err)}`));
+    const action = (icon, text, label, handler) => {
+      const button = el.createEl("button", { cls: "cited-action", attr: { type: "button", title: label } });
+      (0, import_obsidian8.setIcon)(button.createSpan({ cls: "cited-action-icon", attr: { "aria-hidden": "true" } }), icon);
+      button.createSpan({ text });
+      button.addEventListener("click", handler);
+    };
+    action("copy", "Copy", "Copy the answer with its sources", run(() => copyAnswerWithCitations(this.app, turn), "copy"));
+    action("text-cursor-input", "Insert", "Insert into the note you last edited, at the cursor", run(() => insertAnswerAtCursor(this.app, turn), "insert"));
+    action("file-plus-2", "Export", "Export to a new note", run(() => exportAnswerToNote(this.app, turn, this.plugin.settings.citationsFolder), "export"));
   }
   /** The searches and reads behind an answer, collapsed by default. */
   renderTrail(el, steps) {
@@ -2832,10 +3005,8 @@ var ChatView = class extends import_obsidian8.ItemView {
     else if (!progress)
       label = hasContext || this.plugin.settings.preloadNotes ? "Gathering likely notes\u2026" : "Starting\u2026";
     else
-      label = `Searching your notes \xB7 turn ${progress.turn}`;
+      label = steps.length ? `Searching your notes \xB7 ${plural(steps.length, "step")} so far` : "Searching your notes\u2026";
     head.createSpan({ cls: "cited-progress-label", text: label });
-    const stop = head.createEl("button", { cls: "cited-btn", text: "Stop", attr: { type: "button" } });
-    stop.addEventListener("click", () => this.plugin.conversationStore.stop());
     el.createDiv({ cls: "cited-progress-bar" }).createDiv({ cls: "cited-progress-bar-fill" });
     if (this.livePhase === "searching" && steps.length) {
       const list = el.createEl("ul", { cls: "cited-progress-steps" });
@@ -3091,18 +3262,46 @@ var ConversationHistoryModal = class extends import_obsidian10.Modal {
     const searchInput = contentEl.createEl("input", {
       type: "text",
       placeholder: "Search questions and answers\u2026",
-      cls: "cited-history-search"
+      cls: "cited-history-search",
+      attr: { "aria-label": "Search past conversations" }
     });
     searchInput.addEventListener("input", () => {
       this.searchQuery = searchInput.value;
       this.render();
     });
-    this.list = contentEl.createDiv({ cls: "cited-history-list" });
+    searchInput.addEventListener("keydown", (e) => {
+      var _a, _b;
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        (_a = this.rowButtons()[0]) == null ? void 0 : _a.focus();
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        (_b = this.rowButtons()[0]) == null ? void 0 : _b.click();
+      }
+    });
+    this.list = contentEl.createDiv({ cls: "cited-history-list", attr: { role: "list" } });
+    this.list.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp")
+        return;
+      const buttons = this.rowButtons();
+      const index = buttons.indexOf(activeDocument.activeElement);
+      if (index === -1)
+        return;
+      e.preventDefault();
+      const next = buttons[index + (e.key === "ArrowDown" ? 1 : -1)];
+      if (next)
+        next.focus();
+      else if (e.key === "ArrowUp")
+        searchInput.focus();
+    });
     searchInput.focus();
     this.render();
   }
   onClose() {
     this.contentEl.empty();
+  }
+  rowButtons() {
+    return Array.from(this.list.querySelectorAll(".cited-history-open"));
   }
   render() {
     this.list.empty();
@@ -3123,34 +3322,25 @@ var ConversationHistoryModal = class extends import_obsidian10.Modal {
   renderRow(list, conversation, query) {
     var _a, _b;
     const firstQuestion = (_b = (_a = conversation.turns[0]) == null ? void 0 : _a.question) != null ? _b : "(empty conversation)";
-    const row = list.createDiv({ cls: "cited-history-row", attr: { tabindex: "0", role: "button" } });
-    const info = row.createDiv({ cls: "cited-history-row-info" });
-    info.createDiv({ cls: "cited-history-row-question", text: firstQuestion });
-    const meta = info.createDiv({ cls: "cited-history-row-meta" });
+    const row = list.createDiv({ cls: "cited-history-row", attr: { role: "listitem" } });
+    const open = row.createEl("button", { cls: "cited-history-open", attr: { type: "button" } });
+    open.createDiv({ cls: "cited-history-row-question", text: firstQuestion });
+    const meta = open.createDiv({ cls: "cited-history-row-meta" });
     const turns = conversation.turns.length;
     meta.createSpan({ text: `${turns} ${turns === 1 ? "question" : "questions"}` });
-    meta.createSpan({ text: (0, import_obsidian10.moment)(lastActive(conversation)).fromNow() });
+    const when = lastActive(conversation);
+    meta.createSpan({ text: (0, import_obsidian10.moment)(when).fromNow(), attr: { title: (0, import_obsidian10.moment)(when).format("LLL") } });
     if (query) {
       const match = conversation.turns.find((t) => t.question.toLowerCase().includes(query) || t.answer.toLowerCase().includes(query));
       if (match && match !== conversation.turns[0])
-        info.createDiv({ cls: "cited-history-row-match", text: `\u201C${match.question}\u201D` });
+        open.createDiv({ cls: "cited-history-row-match", text: `\u201C${match.question}\u201D` });
     }
-    const deleteBtn = iconButton(row, "trash-2", "Delete conversation", "cited-history-delete");
-    deleteBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      void this.confirmAndDelete(conversation);
-    });
-    const open = () => {
+    open.addEventListener("click", () => {
       this.onSelect(conversation.id);
       this.close();
-    };
-    row.addEventListener("click", open);
-    row.addEventListener("keydown", (e) => {
-      if (e.target !== row || e.key !== "Enter" && e.key !== " ")
-        return;
-      e.preventDefault();
-      open();
     });
+    const deleteBtn = iconButton(row, "trash-2", `Delete \u201C${firstQuestion.slice(0, 60)}\u201D`, "cited-history-delete");
+    deleteBtn.addEventListener("click", () => void this.confirmAndDelete(conversation));
   }
   async confirmAndDelete(conversation) {
     var _a, _b;

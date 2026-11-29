@@ -4,3 +4,4 @@ data.json
 conversations.json
 *.js.map
 CLAUDE.md
+.impeccable/

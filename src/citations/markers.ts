@@ -95,9 +95,30 @@ export function citationLine(citation: Citation, link: string): string {
   return `${link} — "${excerpt}" (${citationKindLabel(citation)})`;
 }
 
-export function citationKindLabel(citation: Citation): string {
+export type CitationKind = "quoted" | "inferred" | "unlocated" | "quote not found";
+
+/** How a citation checked out, weakest last:
+ *  - quoted: the passage is in what Claude read, word for word
+ *  - inferred: a paraphrase of a passage that was found
+ *  - unlocated: a paraphrase whose passage couldn't be found
+ *  - quote not found: called a quote, but it isn't in what Claude read */
+export function citationKind(citation: Citation): CitationKind {
   if (citation.demoted) return "quote not found";
+  if (!citation.verified) return "unlocated";
   return citation.type === "quote" ? "quoted" : "inferred";
+}
+
+export const KIND_ORDER: CitationKind[] = ["quoted", "inferred", "unlocated", "quote not found"];
+
+/** The weakest kind among `citations`: what a claim's support amounts to. */
+export function weakestKind(citations: Citation[]): CitationKind {
+  let weakest = 0;
+  for (const c of citations) weakest = Math.max(weakest, KIND_ORDER.indexOf(citationKind(c)));
+  return KIND_ORDER[weakest]!;
+}
+
+export function citationKindLabel(citation: Citation): string {
+  return citationKind(citation);
 }
 
 /** Sentences of `text` worth counting: at least 20 characters, so headings
@@ -108,31 +129,39 @@ export function sentenceRanges(text: string): TextRange[] {
   let m: RegExpExecArray | null;
   while ((m = pattern.exec(text))) {
     if (m[0].trim().length >= 20) ranges.push({ from: m.index, to: m.index + m[0].length });
-    if (m[0].length === 0) pattern.lastIndex++;
   }
   return ranges;
 }
 
-/** How many of the answer's sentences overlap a sourced claim. */
-export function sentenceCoverage(text: string, spans: Array<{ start: number; end: number }>): { covered: number; total: number } {
-  const sentences = sentenceRanges(text);
-  const covered = sentences.filter((s) => spans.some((span) => span.start < s.to && span.end > s.from)).length;
-  return { covered, total: sentences.length };
+/** Sentences that do and don't overlap a sourced claim. */
+export function sentenceCoverageRanges(
+  text: string,
+  spans: Array<{ start: number; end: number }>
+): { covered: TextRange[]; uncovered: TextRange[] } {
+  const covered: TextRange[] = [];
+  const uncovered: TextRange[] = [];
+  for (const s of sentenceRanges(text)) {
+    (spans.some((span) => span.start < s.to && span.end > s.from) ? covered : uncovered).push(s);
+  }
+  return { covered, uncovered };
 }
 
-export interface CitationTally {
-  quoted: number;
-  inferred: number;
-  notFound: number;
-  files: number;
+/** How many of the answer's sentences overlap a sourced claim. */
+export function sentenceCoverage(text: string, spans: Array<{ start: number; end: number }>): { covered: number; total: number } {
+  const { covered, uncovered } = sentenceCoverageRanges(text, spans);
+  return { covered: covered.length, total: covered.length + uncovered.length };
 }
+
+export type CitationTally = Record<"quoted" | "inferred" | "unlocated" | "notFound", number> & { files: number };
 
 export function tallyCitations(turn: CitedAnswer): CitationTally {
   const citations = turn.claims.flatMap((c) => c.citations);
+  const count = (kind: CitationKind) => citations.filter((c) => citationKind(c) === kind).length;
   return {
-    quoted: citations.filter((c) => !c.demoted && c.type === "quote").length,
-    inferred: citations.filter((c) => !c.demoted && c.type === "inferred").length,
-    notFound: citations.filter((c) => c.demoted).length,
+    quoted: count("quoted"),
+    inferred: count("inferred"),
+    unlocated: count("unlocated"),
+    notFound: count("quote not found"),
     files: new Set(citations.map((c) => c.file)).size,
   };
 }

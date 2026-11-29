@@ -17,11 +17,12 @@ This makes Cited a natural fit for **researchers** and anyone working out of a *
 - **Two panels, one workflow**: a chat panel (ask questions, read answers) and a sources panel (browse citations), stacked in the right sidebar. Both follow your Obsidian theme, light or dark, with your accent colour and fonts.
 - **Claim-grouped citations, not a flat file list**: the sources panel is organized by *claim* (a specific assertion in the answer), since one claim can be backed by several files at once. Each claim expands to its contributing files, each file to the cited passage, highlighted in context.
 - **Numbered claims everywhere**: each sourced claim gets a number, shown as a marker after it in the answer, next to it in the sources panel, and as its footnote number on export.
-- **Hover to check a claim**: hovering (or focusing) a marker shows its sources and their passages in a card, without leaving the answer. Clicking a marker opens the claim in the sources panel; expanding a claim in the sources panel highlights it in the answer.
-- **See what's backed at a glance**: sourced text is underlined in the answer, and a line under each answer sums it up: "6 of 9 sentences sourced · 12 quoted · 3 inferred · 1 quote not found · 6 files".
-- **Three kinds of citation, labelled honestly**:
+- **Hover to check a claim**: hovering (or focusing) a marker shows its sources and their passages in a card, without leaving the answer. From the keyboard, Enter or ↓ on a marker opens the card with focus inside and Esc closes it. Clicking a marker opens the claim in the sources panel; expanding a claim in the sources panel highlights it in the answer and opens its first passage.
+- **See what's backed at a glance**: sourced text is underlined in the answer, and each answer leads its footer with a verdict ("6 of 9 sentences sourced", with a small meter) that turns to the warning colour below 60%. "Show unsourced" tints the sentences nothing backs. A second line breaks the citations down ("12 quoted · 3 inferred · 1 quote not found · 6 files").
+- **Four kinds of citation, labelled honestly**, and each claim in the sources panel shows its weakest:
   - `quoted`: the passage is in what Claude read, word for word (differences in whitespace or quote style are tolerated).
-  - `inferred`: a paraphrase or synthesis of the passage Claude read.
+  - `inferred`: a paraphrase of a passage that was found in what Claude read.
+  - `unlocated`: a paraphrase whose passage couldn't be found. Its excerpt is shown as Claude's wording, on a separate dashed surface.
   - `quote not found`: Claude called it a quote, but it isn't in what Claude read. Check these before relying on them.
 - **Open at the passage**: clicking a source opens the note with the cited passage selected (or scrolled to, in reading view), and a PDF at the cited page. Cmd/Ctrl-click or the arrow button opens it in a new tab.
 - **Per-question folder scoping**: the folder field under the question box (with folder autocomplete) narrows one question to a folder and its subfolders; the target button picks the current note's folder. `claude` is spawned with its working directory set to that folder, so Glob/Grep only search there, and any citation from outside the folder is dropped as a backstop. Each turn remembers its scope.

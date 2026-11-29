@@ -35,19 +35,45 @@ export class ConversationHistoryModal extends Modal {
       type: "text",
       placeholder: "Search questions and answers…",
       cls: "cited-history-search",
+      attr: { "aria-label": "Search past conversations" },
     });
     searchInput.addEventListener("input", () => {
       this.searchQuery = searchInput.value;
       this.render();
     });
+    searchInput.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        this.rowButtons()[0]?.focus();
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        this.rowButtons()[0]?.click();
+      }
+    });
 
-    this.list = contentEl.createDiv({ cls: "cited-history-list" });
+    this.list = contentEl.createDiv({ cls: "cited-history-list", attr: { role: "list" } });
+    // Up/Down move between conversations; Up from the first goes back to
+    // the search field.
+    this.list.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+      const buttons = this.rowButtons();
+      const index = buttons.indexOf(activeDocument.activeElement as HTMLButtonElement);
+      if (index === -1) return;
+      e.preventDefault();
+      const next = buttons[index + (e.key === "ArrowDown" ? 1 : -1)];
+      if (next) next.focus();
+      else if (e.key === "ArrowUp") searchInput.focus();
+    });
     searchInput.focus();
     this.render();
   }
 
   onClose(): void {
     this.contentEl.empty();
+  }
+
+  private rowButtons(): HTMLButtonElement[] {
+    return Array.from(this.list.querySelectorAll<HTMLButtonElement>(".cited-history-open"));
   }
 
   private render(): void {
@@ -71,38 +97,30 @@ export class ConversationHistoryModal extends Modal {
 
   private renderRow(list: HTMLElement, conversation: Conversation, query: string): void {
     const firstQuestion = conversation.turns[0]?.question ?? "(empty conversation)";
-    const row = list.createDiv({ cls: "cited-history-row", attr: { tabindex: "0", role: "button" } });
+    const row = list.createDiv({ cls: "cited-history-row", attr: { role: "listitem" } });
 
-    const info = row.createDiv({ cls: "cited-history-row-info" });
-    info.createDiv({ cls: "cited-history-row-question", text: firstQuestion });
+    const open = row.createEl("button", { cls: "cited-history-open", attr: { type: "button" } });
+    open.createDiv({ cls: "cited-history-row-question", text: firstQuestion });
 
-    const meta = info.createDiv({ cls: "cited-history-row-meta" });
+    const meta = open.createDiv({ cls: "cited-history-row-meta" });
     const turns = conversation.turns.length;
     meta.createSpan({ text: `${turns} ${turns === 1 ? "question" : "questions"}` });
-    meta.createSpan({ text: moment(lastActive(conversation)).fromNow() });
+    const when = lastActive(conversation);
+    meta.createSpan({ text: moment(when).fromNow(), attr: { title: moment(when).format("LLL") } });
 
     // Show which later question matched, when it wasn't the first.
     if (query) {
       const match = conversation.turns.find((t) => t.question.toLowerCase().includes(query) || t.answer.toLowerCase().includes(query));
-      if (match && match !== conversation.turns[0]) info.createDiv({ cls: "cited-history-row-match", text: `“${match.question}”` });
+      if (match && match !== conversation.turns[0]) open.createDiv({ cls: "cited-history-row-match", text: `“${match.question}”` });
     }
 
-    const deleteBtn = iconButton(row, "trash-2", "Delete conversation", "cited-history-delete");
-    deleteBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      void this.confirmAndDelete(conversation);
-    });
-
-    const open = () => {
+    open.addEventListener("click", () => {
       this.onSelect(conversation.id);
       this.close();
-    };
-    row.addEventListener("click", open);
-    row.addEventListener("keydown", (e) => {
-      if (e.target !== row || (e.key !== "Enter" && e.key !== " ")) return;
-      e.preventDefault();
-      open();
     });
+
+    const deleteBtn = iconButton(row, "trash-2", `Delete “${firstQuestion.slice(0, 60)}”`, "cited-history-delete");
+    deleteBtn.addEventListener("click", () => void this.confirmAndDelete(conversation));
   }
 
   private async confirmAndDelete(conversation: Conversation): Promise<void> {
