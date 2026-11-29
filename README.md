@@ -17,7 +17,7 @@ This makes Cited a natural fit for **researchers** and anyone working out of a *
 </p>
 
 <p align="center">
-  <img src="screenshots/cover-export.png" alt="Answer in, note out: an exported note with a footnote after each claim and a linked Sources section" width="900">
+  <img src="screenshots/cover-export.png" alt="Save it with its sources: an exported note with a footnote after each claim and a linked Sources section" width="900">
 </p>
 
 An answer with its coverage strip, and the sources panel with one claim open at its passage (dark theme):
