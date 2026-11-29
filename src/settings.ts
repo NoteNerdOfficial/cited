@@ -1,4 +1,4 @@
-import { App, Notice, PluginSettingTab, Setting } from "obsidian";
+import { App, ButtonComponent, Notice, PluginSettingTab, Setting } from "obsidian";
 import { ConfirmModal } from "./modals/ConfirmModal";
 import type CitedPlugin from "./main";
 import { testClaudeConnection } from "./claude/queryVault";
@@ -39,6 +39,15 @@ export interface CitedSettings {
 }
 
 /** Models offered in Settings and the chat panel's switcher. */
+/** A button styled as destructive: setDestructive() from Obsidian 1.13,
+ *  the same red styling by class on older versions. */
+function destructive(button: ButtonComponent): ButtonComponent {
+  const modern = button as ButtonComponent & { setDestructive?: () => ButtonComponent };
+  if (typeof modern.setDestructive === "function") return modern.setDestructive();
+  button.buttonEl.addClass("mod-warning");
+  return button;
+}
+
 export const MODEL_OPTIONS: Record<string, string> = {
   haiku: "Haiku: fastest",
   sonnet: "Sonnet: balanced",
@@ -116,7 +125,6 @@ export class CitedSettingTab extends PluginSettingTab {
         slider
           .setLimits(MIN_MAX_TURNS, MAX_MAX_TURNS, 1)
           .setValue(this.plugin.settings.maxTurns)
-          .setDynamicTooltip()
           .onChange(async (value) => {
             this.plugin.settings.maxTurns = value;
             await this.plugin.saveSettings();
@@ -187,9 +195,8 @@ export class CitedSettingTab extends PluginSettingTab {
         "Permanently deletes every archived conversation (up to 50 are kept). Your current conversation is not affected. This can't be undone; single conversations can also be deleted from the history list in the chat panel."
       )
       .addButton((button) =>
-        button
+        destructive(button)
           .setButtonText("Clear history")
-          .setWarning()
           .onClick(async () => {
             const confirmed = await ConfirmModal.confirm(
               this.app,

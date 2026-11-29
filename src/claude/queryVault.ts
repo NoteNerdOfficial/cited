@@ -239,7 +239,7 @@ export function describeToolUse(block: Record<string, unknown>, pathLabel: (p: s
  *  list, plus the turn count against --max-turns. */
 export function describeAssistantEvent(event: Record<string, unknown>, turn: number, maxTurns: number): QueryProgress {
   const message = event.message as { content?: unknown[] } | undefined;
-  const blocks = Array.isArray(message?.content) ? (message!.content as Array<Record<string, unknown>>) : [];
+  const blocks = Array.isArray(message?.content) ? (message.content as Array<Record<string, unknown>>) : [];
   const steps = blocks.filter((b) => b?.type === "tool_use").map((b) => describeToolUse(b));
   return { turn, maxTurns, label: steps[steps.length - 1] ?? "Reviewing what it found…", steps };
 }
@@ -275,7 +275,7 @@ export function parseTranscript(
     if (!line.trim()) continue;
     let event: Record<string, unknown>;
     try {
-      event = JSON.parse(line);
+      event = JSON.parse(line) as Record<string, unknown>;
     } catch {
       continue; // stray non-JSON output on stdout; ignore and keep going
     }
@@ -283,7 +283,7 @@ export function parseTranscript(
     const message = event.message as { content?: unknown[] } | undefined;
 
     if (event.type === "assistant" && Array.isArray(message?.content)) {
-      for (const block of message!.content as Array<Record<string, unknown>>) {
+      for (const block of message.content as Array<Record<string, unknown>>) {
         if (block?.type !== "tool_use" || typeof block.id !== "string") continue;
         const input = (block.input ?? {}) as Record<string, unknown>;
         const toolName = typeof block.name === "string" ? block.name : "unknown";
@@ -297,7 +297,7 @@ export function parseTranscript(
         pendingByToolUseId.set(block.id, { toolUseId: block.id, toolName, file, grepFile });
       }
     } else if (event.type === "user" && Array.isArray(message?.content)) {
-      for (const block of message!.content as Array<Record<string, unknown>>) {
+      for (const block of message.content as Array<Record<string, unknown>>) {
         if (block?.type !== "tool_result" || typeof block.tool_use_id !== "string") continue;
         const pending = pendingByToolUseId.get(block.tool_use_id);
         if (!pending) continue;
@@ -373,7 +373,7 @@ export async function testClaudeConnection(claudeBin: string, authToken?: string
     let stdout = "";
     let stderr = "";
     let settled = false;
-    const timer = setTimeout(() => {
+    const timer = window.setTimeout(() => {
       if (settled) return;
       settled = true;
       child.kill();
@@ -384,13 +384,13 @@ export async function testClaudeConnection(claudeBin: string, authToken?: string
     child.on("error", (err) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
-      reject(isEnoent(err) ? new Error(`Couldn't find the claude CLI (looked for "${claudeBin}").`) : err);
+      window.clearTimeout(timer);
+      reject(isEnoent(err) ? new Error(`Couldn't find the claude CLI (looked for "${claudeBin}").`) : err instanceof Error ? err : new Error(String(err)));
     });
     child.on("close", (code) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      window.clearTimeout(timer);
       let isError = code !== 0;
       let detail = stderr.trim();
       try {

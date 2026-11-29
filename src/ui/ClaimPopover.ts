@@ -117,14 +117,13 @@ export class ClaimPopover {
     const a = anchor.getBoundingClientRect();
     const win = anchor.doc.win;
     const width = Math.min(380, win.innerWidth - 16);
-    el.style.width = `${width}px`;
-    el.style.left = `${Math.min(Math.max(8, a.left + a.width / 2 - width / 2), win.innerWidth - width - 8)}px`;
+    el.setCssStyles({ width: `${width}px`, left: `${Math.min(Math.max(8, a.left + a.width / 2 - width / 2), win.innerWidth - width - 8)}px` });
     const height = el.offsetHeight;
     const above = a.top - height - 6;
     const below = a.bottom + 6;
     const preferAbove = a.top > win.innerHeight / 2;
     const fitsAbove = above >= 8;
     const fitsBelow = below + height <= win.innerHeight - 8;
-    el.style.top = `${(preferAbove && fitsAbove) || !fitsBelow ? Math.max(8, above) : below}px`;
+    el.setCssStyles({ top: `${(preferAbove && fitsAbove) || !fitsBelow ? Math.max(8, above) : below}px` });
   }
 }

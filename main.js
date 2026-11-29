@@ -403,7 +403,7 @@ async function testClaudeConnection(claudeBin, authToken) {
     let stdout = "";
     let stderr = "";
     let settled = false;
-    const timer = setTimeout(() => {
+    const timer = window.setTimeout(() => {
       if (settled)
         return;
       settled = true;
@@ -416,14 +416,14 @@ async function testClaudeConnection(claudeBin, authToken) {
       if (settled)
         return;
       settled = true;
-      clearTimeout(timer);
-      reject(isEnoent(err) ? new Error(`Couldn't find the claude CLI (looked for "${claudeBin}").`) : err);
+      window.clearTimeout(timer);
+      reject(isEnoent(err) ? new Error(`Couldn't find the claude CLI (looked for "${claudeBin}").`) : err instanceof Error ? err : new Error(String(err)));
     });
     child.on("close", (code) => {
       if (settled)
         return;
       settled = true;
-      clearTimeout(timer);
+      window.clearTimeout(timer);
       let isError = code !== 0;
       let detail = stderr.trim();
       try {
@@ -533,7 +533,7 @@ var ClaudeProcess = class {
       if (this.busy)
         return reject(new Error("Cited: already answering a question."));
       this.used = true;
-      const timer = setTimeout(() => {
+      const timer = window.setTimeout(() => {
         this.fail(new Error(`Cited: claude timed out after ${TIMEOUT_MS / 1e3}s.${authTokenHint(this.spec.authToken, false)}`));
         this.kill();
       }, TIMEOUT_MS);
@@ -599,7 +599,7 @@ var ClaudeProcess = class {
       this.finish(q);
   }
   finish(q) {
-    clearTimeout(q.timer);
+    window.clearTimeout(q.timer);
     this.current = null;
     const { apiMs, ...result } = parseTranscript(q.lines, this.spec.vaultBasePath, this.spec.cwd, this.spec.maxTurns);
     if (result.sessionId)
@@ -627,7 +627,7 @@ var ClaudeProcess = class {
     const q = this.current;
     if (!q)
       return;
-    clearTimeout(q.timer);
+    window.clearTimeout(q.timer);
     this.current = null;
     q.reject(err);
   }
@@ -705,7 +705,7 @@ var ClaudePool = class {
   }
   resetIdleTimer() {
     this.clearIdleTimer();
-    this.idleTimer = setTimeout(() => {
+    this.idleTimer = window.setTimeout(() => {
       var _a;
       if ((_a = this.process) == null ? void 0 : _a.busy)
         return;
@@ -714,7 +714,7 @@ var ClaudePool = class {
   }
   clearIdleTimer() {
     if (this.idleTimer)
-      clearTimeout(this.idleTimer);
+      window.clearTimeout(this.idleTimer);
     this.idleTimer = null;
   }
 };
@@ -775,7 +775,6 @@ async function runVaultQuery(options) {
       citationsStartMs: shift(t.citationsStartMs),
       warmStart: warm
     };
-    console.log("[Cited] query timings", timings);
     return { ...result, partial, timings };
   } finally {
     signal == null ? void 0 : signal.removeEventListener("abort", onAbort);
@@ -1016,11 +1015,14 @@ function excludedInstruction(excluded) {
 
 The user has excluded these paths from search; don't read or cite anything in them: ${excluded.map((e) => `"${e}"`).join(", ")}.`;
 }
+function configInstruction(configDir) {
+  return configDir ? ` Never search or cite anything inside the ${configDir} folder: it holds app settings and plugin data, not the user's notes.` : "";
+}
 function buildVaultQuestionPrompt(question, scopePath, notes = [], options = {}) {
   const scopeInstruction = scopePath ? `
 
 Your search is already restricted to the "${scopePath}" folder -- that's your current working directory, so Glob/Grep with no path argument only look inside it. Don't pass an absolute path or ".." to search outside it.` : "";
-  return `You are answering a question about the user's Obsidian vault (the current working directory). Use the Read, Grep, and Glob tools to search the vault and find the actual notes that answer the question -- don't answer from general knowledge alone if the vault has relevant notes. PDFs in the vault can be read with Read too. Never search or cite anything inside the .obsidian folder: it holds app settings and plugin data, not the user's notes.${scopeInstruction}${excludedInstruction(options.excluded)}${contextInstruction(options.context)}${prefetchedNotesSection(notes)}
+  return `You are answering a question about the user's Obsidian vault (the current working directory). Use the Read, Grep, and Glob tools to search the vault and find the actual notes that answer the question -- don't answer from general knowledge alone if the vault has relevant notes. PDFs in the vault can be read with Read too.${configInstruction(options.configDir)}${scopeInstruction}${excludedInstruction(options.excluded)}${contextInstruction(options.context)}${prefetchedNotesSection(notes)}
 
 Question: ${question}
 
@@ -2129,13 +2131,11 @@ function decorateAnswer(container, turn, numbers, handlers) {
     const n = numbers.get(span.claim.id);
     if (!range || n === void 0)
       continue;
-    const marker = container.doc.createElement("sup");
-    marker.className = "cited-marker";
-    marker.textContent = String(n);
-    marker.tabIndex = 0;
-    marker.setAttribute("role", "button");
-    marker.setAttribute("aria-label", `Claim ${n}: show its sources`);
-    marker.setAttribute("aria-haspopup", "dialog");
+    const marker = createEl("sup", {
+      cls: "cited-marker",
+      text: String(n),
+      attr: { tabindex: "0", role: "button", "aria-label": `Claim ${n}: show its sources`, "aria-haspopup": "dialog" }
+    });
     marker.dataset.claimId = span.claim.id;
     marker.addEventListener("click", (e) => {
       e.preventDefault();
@@ -2408,15 +2408,14 @@ var ClaimPopover = class {
     const a = anchor.getBoundingClientRect();
     const win = anchor.doc.win;
     const width = Math.min(380, win.innerWidth - 16);
-    el.style.width = `${width}px`;
-    el.style.left = `${Math.min(Math.max(8, a.left + a.width / 2 - width / 2), win.innerWidth - width - 8)}px`;
+    el.setCssStyles({ width: `${width}px`, left: `${Math.min(Math.max(8, a.left + a.width / 2 - width / 2), win.innerWidth - width - 8)}px` });
     const height = el.offsetHeight;
     const above = a.top - height - 6;
     const below = a.bottom + 6;
     const preferAbove = a.top > win.innerHeight / 2;
     const fitsAbove = above >= 8;
     const fitsBelow = below + height <= win.innerHeight - 8;
-    el.style.top = `${preferAbove && fitsAbove || !fitsBelow ? Math.max(8, above) : below}px`;
+    el.setCssStyles({ top: `${preferAbove && fitsAbove || !fitsBelow ? Math.max(8, above) : below}px` });
   }
 };
 
@@ -2466,6 +2465,13 @@ var ConfirmModal = class extends import_obsidian6.Modal {
 };
 
 // src/settings.ts
+function destructive(button) {
+  const modern = button;
+  if (typeof modern.setDestructive === "function")
+    return modern.setDestructive();
+  button.buttonEl.addClass("mod-warning");
+  return button;
+}
 var MODEL_OPTIONS = {
   haiku: "Haiku: fastest",
   sonnet: "Sonnet: balanced",
@@ -2517,7 +2523,7 @@ var CitedSettingTab = class extends import_obsidian7.PluginSettingTab {
     new import_obsidian7.Setting(containerEl).setName("Max search turns").setDesc(
       `How many search-and-read rounds one question may take (${MIN_MAX_TURNS}-${MAX_MAX_TURNS}). If Claude runs out, it answers from what it found so far and the answer is marked as partial. Higher searches a large vault more thoroughly, but is slower and costs more.`
     ).addSlider(
-      (slider) => slider.setLimits(MIN_MAX_TURNS, MAX_MAX_TURNS, 1).setValue(this.plugin.settings.maxTurns).setDynamicTooltip().onChange(async (value) => {
+      (slider) => slider.setLimits(MIN_MAX_TURNS, MAX_MAX_TURNS, 1).setValue(this.plugin.settings.maxTurns).onChange(async (value) => {
         this.plugin.settings.maxTurns = value;
         await this.plugin.saveSettings();
       })
@@ -2561,7 +2567,7 @@ var CitedSettingTab = class extends import_obsidian7.PluginSettingTab {
     new import_obsidian7.Setting(containerEl).setName("Clear conversation history").setDesc(
       "Permanently deletes every archived conversation (up to 50 are kept). Your current conversation is not affected. This can't be undone; single conversations can also be deleted from the history list in the chat panel."
     ).addButton(
-      (button) => button.setButtonText("Clear history").setWarning().onClick(async () => {
+      (button) => destructive(button).setButtonText("Clear history").onClick(async () => {
         const confirmed = await ConfirmModal.confirm(
           this.app,
           "Clear conversation history?",
@@ -3034,7 +3040,7 @@ var ChatView = class extends import_obsidian8.ItemView {
         cls: `cited-strip-segment is-${strength != null ? strength : "unsourced"}`,
         attr: { type: "button", "aria-label": `${label} \xB7 ${preview.length > 90 ? `${preview.slice(0, 90)}\u2026` : preview}` }
       });
-      segment.style.flexGrow = String(sentence.length);
+      segment.setCssStyles({ flexGrow: String(sentence.length) });
       if (claim)
         segment.dataset.claimId = claim.id;
       segment.addEventListener("mouseenter", () => {
@@ -3290,8 +3296,8 @@ var ChatView = class extends import_obsidian8.ItemView {
   /** Grows the question box with what's typed, up to INPUT_MAX_HEIGHT. */
   fitInput() {
     const input = this.inputEl;
-    input.style.height = "";
-    input.style.height = `${Math.min(input.scrollHeight, INPUT_MAX_HEIGHT)}px`;
+    input.setCssStyles({ height: "" });
+    input.setCssStyles({ height: `${Math.min(input.scrollHeight, INPUT_MAX_HEIGHT)}px` });
   }
   renderScope() {
     var _a;
@@ -3814,7 +3820,7 @@ var CitedPlugin = class extends import_obsidian11.Plugin {
     const retrievalMs = Date.now() - retrievalStartedAt;
     const result = await runVaultQuery({
       spec,
-      prompt: buildVaultQuestionPrompt(question, scopePath, notes, { context, excluded: excludedEntries(this.excludedFilters()) }),
+      prompt: buildVaultQuestionPrompt(question, scopePath, notes, { context, excluded: excludedEntries(this.excludedFilters()), configDir: this.app.vault.configDir }),
       callbacks,
       pool: this.settings.keepClaudeReady ? this.claudePool : void 0,
       signal
@@ -3837,7 +3843,6 @@ var CitedPlugin = class extends import_obsidian11.Plugin {
       retrievalMs,
       prefetchedNotes: notes.length
     };
-    console.log("[Cited] pre-loaded notes", notes.map((n) => `${n.path}${n.partial ? " (passages)" : ""}`), `${retrievalMs}ms`);
     return { ...result, toolCalls, steps, timings };
   }
   /** Claude's Read hands it a PDF itself, not text, so there's nothing in

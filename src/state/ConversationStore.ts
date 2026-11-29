@@ -73,7 +73,7 @@ export class ConversationStore extends TypedEmitter<ConversationStoreEvents> {
     if (this.loaded) return;
     try {
       const raw = await fs.readFile(this.logFilePath, "utf8");
-      const parsed = raw.trim() ? JSON.parse(raw) : null;
+      const parsed = (raw.trim() ? JSON.parse(raw) : null) as { current?: Conversation; archived?: Conversation[] } | null;
       if (parsed?.archived && Array.isArray(parsed.archived)) this.archived = parsed.archived;
       if (parsed?.current) this.current = parsed.current;
     } catch (err) {

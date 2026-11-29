@@ -458,7 +458,7 @@ export class ChatView extends ItemView {
         cls: `cited-strip-segment is-${strength ?? "unsourced"}`,
         attr: { type: "button", "aria-label": `${label} · ${preview.length > 90 ? `${preview.slice(0, 90)}…` : preview}` },
       });
-      segment.style.flexGrow = String(sentence.length);
+      segment.setCssStyles({ flexGrow: String(sentence.length) });
       if (claim) segment.dataset.claimId = claim.id;
       segment.addEventListener("mouseenter", () => this.hovered?.add(sentence.range));
       segment.addEventListener("mouseleave", () => this.hovered?.clear());
@@ -739,8 +739,8 @@ export class ChatView extends ItemView {
   /** Grows the question box with what's typed, up to INPUT_MAX_HEIGHT. */
   private fitInput(): void {
     const input = this.inputEl;
-    input.style.height = "";
-    input.style.height = `${Math.min(input.scrollHeight, INPUT_MAX_HEIGHT)}px`;
+    input.setCssStyles({ height: "" });
+    input.setCssStyles({ height: `${Math.min(input.scrollHeight, INPUT_MAX_HEIGHT)}px` });
   }
 
   private renderScope(): void {

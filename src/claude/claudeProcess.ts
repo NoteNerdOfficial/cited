@@ -73,7 +73,7 @@ interface ActiveQuestion {
   callbacks?: QueryCallbacks;
   resolve: (result: AskResult) => void;
   reject: (err: Error) => void;
-  timer: ReturnType<typeof setTimeout>;
+  timer: number;
 }
 
 /**
@@ -168,7 +168,7 @@ export class ClaudeProcess {
       if (!this.alive) return reject(new Error("Cited: the claude process had already exited."));
       if (this.busy) return reject(new Error("Cited: already answering a question."));
       this.used = true;
-      const timer = setTimeout(() => {
+      const timer = window.setTimeout(() => {
         this.fail(new Error(`Cited: claude timed out after ${TIMEOUT_MS / 1000}s.${authTokenHint(this.spec.authToken, false)}`));
         this.kill();
       }, TIMEOUT_MS);
@@ -210,7 +210,7 @@ export class ClaudeProcess {
 
     let event: Record<string, unknown>;
     try {
-      event = JSON.parse(line);
+      event = JSON.parse(line) as Record<string, unknown>;
     } catch {
       q.lines.push(line); // stray non-JSON output; parseTranscript tolerates it
       return;
@@ -239,7 +239,7 @@ export class ClaudeProcess {
   }
 
   private finish(q: ActiveQuestion): void {
-    clearTimeout(q.timer);
+    window.clearTimeout(q.timer);
     this.current = null;
     const { apiMs, ...result } = parseTranscript(q.lines, this.spec.vaultBasePath, this.spec.cwd, this.spec.maxTurns);
     if (result.sessionId) this.sessionId = result.sessionId;
@@ -266,7 +266,7 @@ export class ClaudeProcess {
   private fail(err: Error): void {
     const q = this.current;
     if (!q) return;
-    clearTimeout(q.timer);
+    window.clearTimeout(q.timer);
     this.current = null;
     q.reject(err);
   }
@@ -309,7 +309,7 @@ export const IDLE_SHUTDOWN_MS = 5 * 60_000;
  */
 export class ClaudePool {
   private process: ClaudeProcess | null = null;
-  private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private idleTimer: number | null = null;
 
   /** Starts a process for `spec` now, unless a matching one is ready. */
   prewarm(spec: ProcessSpec): void {
@@ -357,14 +357,14 @@ export class ClaudePool {
 
   private resetIdleTimer(): void {
     this.clearIdleTimer();
-    this.idleTimer = setTimeout(() => {
+    this.idleTimer = window.setTimeout(() => {
       if (this.process?.busy) return;
       this.dispose();
     }, IDLE_SHUTDOWN_MS);
   }
 
   private clearIdleTimer(): void {
-    if (this.idleTimer) clearTimeout(this.idleTimer);
+    if (this.idleTimer) window.clearTimeout(this.idleTimer);
     this.idleTimer = null;
   }
 }
@@ -449,7 +449,6 @@ export async function runVaultQuery(options: VaultQueryOptions): Promise<QueryRu
       citationsStartMs: shift(t.citationsStartMs),
       warmStart: warm,
     };
-    console.log("[Cited] query timings", timings);
     return { ...result, partial, timings };
   } finally {
     signal?.removeEventListener("abort", onAbort);

@@ -269,7 +269,7 @@ export default class CitedPlugin extends Plugin {
 
     const result = await runVaultQuery({
       spec,
-      prompt: buildVaultQuestionPrompt(question, scopePath, notes, { context, excluded: excludedEntries(this.excludedFilters()) }),
+      prompt: buildVaultQuestionPrompt(question, scopePath, notes, { context, excluded: excludedEntries(this.excludedFilters()), configDir: this.app.vault.configDir }),
       callbacks,
       pool: this.settings.keepClaudeReady ? this.claudePool : undefined,
       signal,
@@ -301,7 +301,6 @@ export default class CitedPlugin extends Plugin {
       retrievalMs,
       prefetchedNotes: notes.length,
     };
-    console.log("[Cited] pre-loaded notes", notes.map((n) => `${n.path}${n.partial ? " (passages)" : ""}`), `${retrievalMs}ms`);
     return { ...result, toolCalls, steps, timings };
   }
 

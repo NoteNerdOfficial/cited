@@ -13,6 +13,8 @@ export interface PromptOptions {
   context?: QuestionContext;
   /** Obsidian's "Excluded files" entries (Settings > Files and links). */
   excluded?: string[];
+  /** The vault's config folder (Vault#configDir), kept out of the search. */
+  configDir?: string;
 }
 
 /** The notes Cited found itself before starting Claude (see
@@ -39,6 +41,12 @@ function excludedInstruction(excluded: string[] | undefined): string {
   return `\n\nThe user has excluded these paths from search; don't read or cite anything in them: ${excluded.map((e) => `"${e}"`).join(", ")}.`;
 }
 
+/** Keeps Claude out of the vault's config folder (settings and plugin
+ *  data, not notes). */
+function configInstruction(configDir: string | undefined): string {
+  return configDir ? ` Never search or cite anything inside the ${configDir} folder: it holds app settings and plugin data, not the user's notes.` : "";
+}
+
 export function buildVaultQuestionPrompt(
   question: string,
   scopePath: string | null,
@@ -55,7 +63,7 @@ export function buildVaultQuestionPrompt(
     ? `\n\nYour search is already restricted to the "${scopePath}" folder -- that's your current working directory, so Glob/Grep with no path argument only look inside it. Don't pass an absolute path or ".." to search outside it.`
     : "";
 
-  return `You are answering a question about the user's Obsidian vault (the current working directory). Use the Read, Grep, and Glob tools to search the vault and find the actual notes that answer the question -- don't answer from general knowledge alone if the vault has relevant notes. PDFs in the vault can be read with Read too. Never search or cite anything inside the .obsidian folder: it holds app settings and plugin data, not the user's notes.${scopeInstruction}${excludedInstruction(options.excluded)}${contextInstruction(options.context)}${prefetchedNotesSection(notes)}
+  return `You are answering a question about the user's Obsidian vault (the current working directory). Use the Read, Grep, and Glob tools to search the vault and find the actual notes that answer the question -- don't answer from general knowledge alone if the vault has relevant notes. PDFs in the vault can be read with Read too.${configInstruction(options.configDir)}${scopeInstruction}${excludedInstruction(options.excluded)}${contextInstruction(options.context)}${prefetchedNotesSection(notes)}
 
 Question: ${question}
 
@@ -103,7 +111,7 @@ interface RawAnswer {
  *  {...} object out of surrounding prose, since instruction-following on
  *  "respond with ONLY raw JSON" occasionally slips (e.g. a stray sentence
  *  before/after the object) even when the instruction is unambiguous. */
-function parseJsonLoose(text: string): unknown | null {
+function parseJsonLoose(text: string): unknown {
   try {
     return JSON.parse(text);
   } catch {

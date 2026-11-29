@@ -110,13 +110,11 @@ export function decorateAnswer(
     const range = ranges.get(span.claim.id);
     const n = numbers.get(span.claim.id);
     if (!range || n === undefined) continue;
-    const marker = container.doc.createElement("sup");
-    marker.className = "cited-marker";
-    marker.textContent = String(n);
-    marker.tabIndex = 0;
-    marker.setAttribute("role", "button");
-    marker.setAttribute("aria-label", `Claim ${n}: show its sources`);
-    marker.setAttribute("aria-haspopup", "dialog");
+    const marker = createEl("sup", {
+      cls: "cited-marker",
+      text: String(n),
+      attr: { tabindex: "0", role: "button", "aria-label": `Claim ${n}: show its sources`, "aria-haspopup": "dialog" },
+    });
     marker.dataset.claimId = span.claim.id;
     marker.addEventListener("click", (e) => {
       e.preventDefault();

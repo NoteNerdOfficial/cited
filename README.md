@@ -58,7 +58,7 @@ The vault in these screenshots is a made-up example: research notes for a fictio
 - **Model and thinking effort**: choose Haiku, Sonnet (default) or Opus in Settings or from the chat panel, and how long the model thinks (Settings > Thinking effort).
 - **Claude kept ready**: Claude is started in the background when you click into the question box and kept running between questions, so a question skips its few seconds of start-up. Shut down after 5 idle minutes; can be turned off (Settings > Keep Claude ready).
 - **Answers stream in**: your question shows straight away, and the answer fills in below it as Claude writes it; markers and sources attach once the citations block at the end arrives.
-- **Response timing**: Settings > Show response timing shows under each answer where the time went. Every query's timings are also logged to the developer console.
+- **Response timing**: Settings > Show response timing shows under each answer where the time went.
 - **Optional Claude Code auth token**: if questions hang or fail with a login error (some machines can't read Claude Code's normal Keychain login from a process Obsidian starts), run `claude setup-token` in a terminal and paste the token into Settings > Connection. A **Test** button checks the connection in place.
 
 ## Commands
@@ -110,6 +110,7 @@ npm install
 npm run dev    # unminified build with inline sourcemaps
 npm run build  # typecheck + minified production build
 npm test       # unit tests (vitest) for the parsing, matching and ranking code
+npm run lint   # the ESLint checks Obsidian's plugin review runs (eslint-plugin-obsidianmd)
 ```
 
 The build bundles `src/main.ts` into `main.js` with esbuild; `styles.css` is a plain hand-written stylesheet (not generated). Copy (or symlink) the plugin folder into `<vault>/.obsidian/plugins/cited/` and enable it in **Settings → Community plugins**.

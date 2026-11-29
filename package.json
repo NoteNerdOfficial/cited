@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "node esbuild.config.mjs",
     "build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production",
-    "test": "vitest run"
+    "test": "vitest run",
+    "lint": "eslint src"
   },
   "keywords": [
     "research",
@@ -17,14 +18,16 @@
   ],
   "author": "NoteNerd",
   "license": "MIT",
-  "dependencies": {
-    "@types/node": "^22.10.0",
-    "obsidian": "latest"
-  },
   "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@typescript-eslint/parser": "^8.74.0",
     "esbuild": "^0.17.19",
+    "eslint": "^9.39.5",
+    "eslint-plugin-obsidianmd": "^0.6.0",
+    "obsidian": "latest",
     "tslib": "2.4.0",
     "typescript": "^5.7.2",
+    "typescript-eslint": "^8.74.0",
     "vitest": "^2.1.9"
   }
 }
