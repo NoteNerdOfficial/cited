@@ -38,6 +38,10 @@ export interface CitedSettings {
   /** Find the notes most likely to answer a question and hand them to
    *  Claude up front, so it can often answer without searching. */
   preloadNotes: boolean;
+  /** Keep a claude process running between questions (and start one ahead
+   *  of the first), so a question skips claude's start-up. Shut down after
+   *  a few idle minutes. */
+  keepClaudeReady: boolean;
 }
 
 /** Models offered in Settings and the chat panel's switcher. */
@@ -65,6 +69,7 @@ export const DEFAULT_SETTINGS: CitedSettings = {
   model: "sonnet",
   effort: "",
   preloadNotes: true,
+  keepClaudeReady: true,
 };
 
 export const MIN_MAX_TURNS = 1;
@@ -145,6 +150,19 @@ export class CitedSettingTab extends PluginSettingTab {
         toggle.setValue(this.plugin.settings.preloadNotes).onChange(async (value) => {
           this.plugin.settings.preloadNotes = value;
           await this.plugin.saveSettings();
+        })
+      );
+
+    new Setting(containerEl)
+      .setName("Keep Claude ready")
+      .setDesc(
+        "Keep Claude running in the background between questions, and start it as soon as the chat panel opens, so answers skip its start-up (a few seconds). It shuts down after 5 minutes without a question. Turn off if you'd rather nothing runs between questions."
+      )
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings.keepClaudeReady).onChange(async (value) => {
+          this.plugin.settings.keepClaudeReady = value;
+          await this.plugin.saveSettings();
+          if (!value) this.plugin.stopReadyClaude();
         })
       );
 

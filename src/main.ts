@@ -1,7 +1,8 @@
 import { FileSystemAdapter, getAllTags, Plugin, TFile, WorkspaceLeaf } from "obsidian";
 import * as path from "path";
 import { resolveClaudeBin } from "./claude/claudeBin";
-import { QueryCallbacks, QueryRunResult, runVaultQuery } from "./claude/queryVault";
+import { QueryCallbacks, QueryRunResult } from "./claude/queryVault";
+import { ClaudePool, ProcessSpec, queryCwd, runVaultQuery } from "./claude/claudeProcess";
 import { NoteForRanking, PrefetchedNote, pickNotes, questionTerms, rankNotes } from "./retrieval/rank";
 import { buildVaultQuestionPrompt } from "./claude/parseAnswer";
 import { ConversationStore } from "./state/ConversationStore";
@@ -18,6 +19,9 @@ export default class CitedPlugin extends Plugin {
   conversationStore!: ConversationStore;
   settings: CitedSettings = DEFAULT_SETTINGS;
   private claudeBin: string | null = null;
+  /** Keeps a claude process ready between questions (Settings > Keep
+   *  Claude ready). */
+  private claudePool = new ClaudePool();
 
   async onload(): Promise<void> {
     await this.loadSettings();
@@ -48,6 +52,45 @@ export default class CitedPlugin extends Plugin {
     });
 
     this.app.workspace.onLayoutReady(() => void this.revealViews({ onlyIfEnabled: true }));
+  }
+
+  onunload(): void {
+    this.claudePool.dispose();
+  }
+
+  /** Starts claude ahead of the next question in the current conversation,
+   *  scoped to `scopePath`, so it's ready when the question is asked. A
+   *  no-op when one that matches is already running, or when the setting
+   *  is off. Called by the chat panel when it opens, after each answer, and
+   *  when the scope or model changes. */
+  async prewarm(scopePath: string | null): Promise<void> {
+    if (!this.settings.keepClaudeReady || this.conversationStore.isLoading()) return;
+    try {
+      this.claudePool.prewarm(await this.processSpec(scopePath, this.conversationStore.getConversation().sessionId));
+    } catch {
+      // A scope folder that doesn't exist (yet -- the user may be mid-typing)
+      // or a binary lookup failure: the question itself will report it.
+    }
+  }
+
+  /** Stops any ready process, e.g. after a setting that affects how claude
+   *  is started has changed or the feature was turned off. */
+  stopReadyClaude(): void {
+    this.claudePool.dispose();
+  }
+
+  private async processSpec(scopePath: string | null, resumeSessionId: string | null): Promise<ProcessSpec> {
+    const vaultBasePath = this.getVaultBasePath();
+    return {
+      claudeBin: await this.getClaudeBin(),
+      vaultBasePath,
+      cwd: queryCwd(vaultBasePath, scopePath),
+      maxTurns: this.settings.maxTurns,
+      authToken: this.settings.claudeAuthToken || undefined,
+      model: this.settings.model || undefined,
+      effort: this.settings.effort || undefined,
+      resumeSessionId,
+    };
   }
 
   async loadSettings(): Promise<void> {
@@ -81,23 +124,17 @@ export default class CitedPlugin extends Plugin {
     scopePath: string | null,
     callbacks: QueryCallbacks
   ): Promise<QueryRunResult> {
-    const claudeBin = await this.getClaudeBin();
+    const spec = await this.processSpec(scopePath, resumeSessionId);
 
     const retrievalStartedAt = Date.now();
     const notes = this.settings.preloadNotes ? await this.findLikelyNotes(question, scopePath) : [];
     const retrievalMs = Date.now() - retrievalStartedAt;
 
     const result = await runVaultQuery({
-      claudeBin,
-      vaultBasePath: this.getVaultBasePath(),
+      spec,
       prompt: buildVaultQuestionPrompt(question, scopePath, notes),
-      maxTurns: this.settings.maxTurns,
-      scopePath,
-      resumeSessionId,
       callbacks,
-      authToken: this.settings.claudeAuthToken || undefined,
-      model: this.settings.model || undefined,
-      effort: this.settings.effort || undefined,
+      pool: this.settings.keepClaudeReady ? this.claudePool : undefined,
     });
 
     // Pre-loaded notes count as evidence exactly like a Read: citations

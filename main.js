@@ -39,7 +39,7 @@ __export(main_exports, {
 });
 module.exports = __toCommonJS(main_exports);
 var import_obsidian8 = require("obsidian");
-var path5 = __toESM(require("path"));
+var path6 = __toESM(require("path"));
 
 // src/claude/claudeBin.ts
 var import_child_process = require("child_process");
@@ -104,12 +104,11 @@ async function resolveLoginShellEnv() {
   return cachedLoginShellEnv;
 }
 
-// src/claude/queryVault.ts
-var import_child_process2 = require("child_process");
-var import_fs2 = require("fs");
+// src/claude/claudeProcess.ts
+var import_child_process3 = require("child_process");
+var import_fs3 = require("fs");
 var readline = __toESM(require("readline"));
-var path2 = __toESM(require("path"));
-var import_os2 = require("os");
+var path3 = __toESM(require("path"));
 
 // src/util/errors.ts
 function errorMessage(err) {
@@ -198,6 +197,10 @@ var StreamTextTracker = class {
 };
 
 // src/claude/queryVault.ts
+var import_child_process2 = require("child_process");
+var import_fs2 = require("fs");
+var path2 = __toESM(require("path"));
+var import_os2 = require("os");
 var TIMEOUT_MS = 3e5;
 var TEST_TIMEOUT_MS = 3e4;
 var NON_INTERACTIVE_ARGS = ["--strict-mcp-config", "--permission-mode", "dontAsk"];
@@ -361,144 +364,6 @@ function parseTranscript(lines, vaultBasePath, cwd, maxTurns) {
   }
   return { rawAnswer, toolCalls, sessionId, resultErrorInfo, apiMs };
 }
-async function runVaultQuery(options) {
-  const { claudeBin, vaultBasePath, prompt, maxTurns, scopePath, resumeSessionId, callbacks, authToken, model: requestedModel, effort } = options;
-  const startedAt = Date.now();
-  const queryCwd = scopePath ? path2.join(vaultBasePath, scopePath) : vaultBasePath;
-  if (scopePath && (!(0, import_fs2.existsSync)(queryCwd) || !(0, import_fs2.statSync)(queryCwd).isDirectory())) {
-    throw new Error(`Cited: scope folder "${scopePath}" doesn't exist in this vault.`);
-  }
-  const env = await buildSpawnEnv(authToken);
-  const prepMs = Date.now() - startedAt;
-  return new Promise((resolve, reject) => {
-    const args = [
-      "-p",
-      prompt,
-      "--allowedTools",
-      "Read,Grep,Glob",
-      // Belt-and-suspenders: observed --allowedTools alone still letting a
-      // Bash tool_use through in manual testing (likely a quirk of testing
-      // from a nested claude session, but cheap to guard against
-      // regardless) -- this plugin's entire premise is read-only search,
-      // so Bash is explicitly denied on top of only allow-listing the
-      // read-only tools.
-      "--disallowedTools",
-      "Bash",
-      "--output-format",
-      "stream-json",
-      "--verbose",
-      // Token-by-token stream_event lines, so the answer can be shown while
-      // it's being written rather than only once the whole run is done.
-      "--include-partial-messages",
-      "--max-turns",
-      String(maxTurns),
-      ...NON_INTERACTIVE_ARGS
-    ];
-    if (resumeSessionId)
-      args.push("--resume", resumeSessionId);
-    if (requestedModel)
-      args.push("--model", requestedModel);
-    if (effort)
-      args.push("--effort", effort);
-    const child = (0, import_child_process2.spawn)(claudeBin, args, {
-      cwd: queryCwd,
-      env,
-      stdio: ["ignore", "pipe", "pipe"]
-    });
-    const rawLines = [];
-    let stderr = "";
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled)
-        return;
-      settled = true;
-      child.kill();
-      reject(new Error(`Cited: claude timed out after ${TIMEOUT_MS / 1e3}s.${authTokenHint(authToken, false)}`));
-    }, TIMEOUT_MS);
-    let turn = 0;
-    let readyAt = null;
-    let model = null;
-    const textTracker = new StreamTextTracker();
-    const rl = readline.createInterface({ input: child.stdout });
-    rl.on("line", (line) => {
-      var _a;
-      if (!line.trim())
-        return;
-      let event;
-      try {
-        event = JSON.parse(line);
-      } catch (e) {
-        rawLines.push(line);
-        return;
-      }
-      const now = Date.now();
-      if (event.type === "stream_event") {
-        const text = textTracker.handle(event.event, now);
-        if (text !== null)
-          (_a = callbacks == null ? void 0 : callbacks.onAnswerText) == null ? void 0 : _a.call(callbacks, text);
-        return;
-      }
-      rawLines.push(line);
-      if (event.type === "system" && event.subtype === "init" && readyAt === null) {
-        readyAt = now;
-        if (typeof event.model === "string")
-          model = event.model;
-      }
-      const onProgress = callbacks == null ? void 0 : callbacks.onProgress;
-      if (!onProgress)
-        return;
-      if (event.type !== "assistant")
-        return;
-      turn++;
-      onProgress(describeAssistantEvent(event, turn, maxTurns));
-    });
-    child.stderr.on("data", (chunk) => {
-      stderr += chunk.toString();
-    });
-    child.on("error", (err) => {
-      if (settled)
-        return;
-      settled = true;
-      clearTimeout(timer);
-      if (isEnoent(err)) {
-        reject(
-          new Error(
-            `Cited couldn't find the claude CLI (looked for "${claudeBin}"). Make sure Claude Code is installed and that running "claude" works in a regular terminal, then restart Obsidian.`
-          )
-        );
-        return;
-      }
-      reject(err);
-    });
-    child.on("close", (code) => {
-      var _a;
-      if (settled)
-        return;
-      settled = true;
-      clearTimeout(timer);
-      const { apiMs, ...result } = parseTranscript(rawLines, vaultBasePath, queryCwd, maxTurns);
-      const sinceStart = (at) => at === null ? null : at - startedAt;
-      const timings = {
-        totalMs: Date.now() - startedAt,
-        prepMs,
-        readyMs: sinceStart(readyAt),
-        answerStartMs: sinceStart(textTracker.answerStartedAt()),
-        citationsStartMs: sinceStart(textTracker.citationsStartedAt()),
-        searchTurns: textTracker.searchTurns(),
-        apiMs,
-        model
-      };
-      console.log("[Cited] query timings", timings);
-      if (code !== 0 && !result.rawAnswer) {
-        const detail = (_a = result.resultErrorInfo) != null ? _a : stderr ? stderr.slice(0, 2e3) : null;
-        const hint = detail && AUTH_FAILURE_PATTERN.test(detail) ? authTokenHint(authToken, true) : "";
-        reject(new Error(`Cited: claude exited with code ${code}${detail ? `: ${detail}` : ""}${hint}`));
-        return;
-      }
-      resolve({ ...result, timings });
-    });
-  });
-}
 async function testClaudeConnection(claudeBin, authToken) {
   const env = await buildSpawnEnv(authToken);
   await new Promise((resolve, reject) => {
@@ -549,6 +414,296 @@ async function testClaudeConnection(claudeBin, authToken) {
         resolve();
     });
   });
+}
+
+// src/claude/claudeProcess.ts
+function launchKey(spec) {
+  const { resumeSessionId: _ignored, ...rest } = spec;
+  return JSON.stringify(rest);
+}
+var ClaudeProcess = class {
+  constructor(spec, env) {
+    this.spec = spec;
+    this.current = null;
+    this.stderr = "";
+    this.exited = false;
+    this.used = false;
+    this.key = launchKey(spec);
+    this.sessionId = spec.resumeSessionId;
+    const args = [
+      "-p",
+      "--input-format",
+      "stream-json",
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      // Token-by-token stream_event lines, so the answer can be shown while
+      // it's being written rather than only once the whole run is done.
+      "--include-partial-messages",
+      "--allowedTools",
+      "Read,Grep,Glob",
+      // Belt-and-suspenders: --allowedTools alone was once observed letting
+      // a Bash call through in manual testing; Cited is read-only by design.
+      "--disallowedTools",
+      "Bash",
+      "--max-turns",
+      String(spec.maxTurns),
+      ...NON_INTERACTIVE_ARGS
+    ];
+    if (spec.resumeSessionId)
+      args.push("--resume", spec.resumeSessionId);
+    if (spec.model)
+      args.push("--model", spec.model);
+    if (spec.effort)
+      args.push("--effort", spec.effort);
+    this.child = (0, import_child_process3.spawn)(spec.claudeBin, args, { cwd: spec.cwd, env, stdio: ["pipe", "pipe", "pipe"] });
+    readline.createInterface({ input: this.child.stdout }).on("line", (line) => this.onLine(line));
+    this.child.stderr.on("data", (chunk) => {
+      this.stderr = (this.stderr + chunk.toString()).slice(-4e3);
+    });
+    this.child.stdin.on("error", () => {
+    });
+    this.child.on("error", (err) => this.onExit(null, err));
+    this.child.on("close", (code) => this.onExit(code, null));
+  }
+  /** Builds the env (login-shell lookup, cached after the first call) and
+   *  starts the process. Resolves as soon as it's spawned, not when it's
+   *  ready: a question sent early just waits in its stdin. */
+  static async start(spec) {
+    const env = await buildSpawnEnv(spec.authToken);
+    return new ClaudeProcess(spec, env);
+  }
+  get alive() {
+    return !this.exited;
+  }
+  get busy() {
+    return this.current !== null;
+  }
+  /** Whether a question in conversation `sessionId` can go to this process. */
+  canAnswer(key, sessionId) {
+    if (!this.alive || this.busy || key !== this.key)
+      return false;
+    return this.used ? this.sessionId !== null && this.sessionId === sessionId : this.spec.resumeSessionId === sessionId;
+  }
+  ask(prompt, callbacks) {
+    return new Promise((resolve, reject) => {
+      if (!this.alive)
+        return reject(new Error("Cited: the claude process had already exited."));
+      if (this.busy)
+        return reject(new Error("Cited: already answering a question."));
+      this.used = true;
+      const timer = setTimeout(() => {
+        this.fail(new Error(`Cited: claude timed out after ${TIMEOUT_MS / 1e3}s.${authTokenHint(this.spec.authToken, false)}`));
+        this.kill();
+      }, TIMEOUT_MS);
+      this.current = {
+        startedAt: Date.now(),
+        lines: [],
+        tracker: new StreamTextTracker(),
+        turn: 0,
+        readyAt: null,
+        model: null,
+        callbacks,
+        resolve,
+        reject,
+        timer
+      };
+      const message = { type: "user", message: { role: "user", content: prompt } };
+      this.child.stdin.write(`${JSON.stringify(message)}
+`);
+    });
+  }
+  kill() {
+    if (this.exited)
+      return;
+    this.child.stdin.end();
+    this.child.kill();
+  }
+  onLine(line) {
+    var _a, _b, _c, _d;
+    const q = this.current;
+    if (!q || !line.trim())
+      return;
+    let event;
+    try {
+      event = JSON.parse(line);
+    } catch (e) {
+      q.lines.push(line);
+      return;
+    }
+    const now = Date.now();
+    if (event.type === "stream_event") {
+      const text = q.tracker.handle(event.event, now);
+      if (text !== null)
+        (_b = (_a = q.callbacks) == null ? void 0 : _a.onAnswerText) == null ? void 0 : _b.call(_a, text);
+      return;
+    }
+    q.lines.push(line);
+    if (event.type === "system" && event.subtype === "init" && q.readyAt === null) {
+      q.readyAt = now;
+      if (typeof event.model === "string")
+        q.model = event.model;
+    }
+    if (event.type === "assistant") {
+      q.turn++;
+      (_d = (_c = q.callbacks) == null ? void 0 : _c.onProgress) == null ? void 0 : _d.call(_c, describeAssistantEvent(event, q.turn, this.spec.maxTurns));
+    }
+    if (event.type === "result")
+      this.finish(q);
+  }
+  finish(q) {
+    clearTimeout(q.timer);
+    this.current = null;
+    const { apiMs, ...result } = parseTranscript(q.lines, this.spec.vaultBasePath, this.spec.cwd, this.spec.maxTurns);
+    if (result.sessionId)
+      this.sessionId = result.sessionId;
+    if (!result.rawAnswer && result.resultErrorInfo) {
+      const hint = AUTH_FAILURE_PATTERN.test(result.resultErrorInfo) ? authTokenHint(this.spec.authToken, true) : "";
+      q.reject(new Error(`Cited: ${result.resultErrorInfo}${hint}`));
+      return;
+    }
+    const since = (at) => at === null ? null : at - q.startedAt;
+    q.resolve({
+      ...result,
+      timings: {
+        totalMs: Date.now() - q.startedAt,
+        readyMs: since(q.readyAt),
+        answerStartMs: since(q.tracker.answerStartedAt()),
+        citationsStartMs: since(q.tracker.citationsStartedAt()),
+        searchTurns: q.tracker.searchTurns(),
+        apiMs,
+        model: q.model
+      }
+    });
+  }
+  fail(err) {
+    const q = this.current;
+    if (!q)
+      return;
+    clearTimeout(q.timer);
+    this.current = null;
+    q.reject(err);
+  }
+  onExit(code, err) {
+    var _a;
+    if (this.exited)
+      return;
+    this.exited = true;
+    if (!this.current)
+      return;
+    if (err && isEnoent(err)) {
+      this.fail(
+        new Error(
+          `Cited couldn't find the claude CLI (looked for "${this.spec.claudeBin}"). Make sure Claude Code is installed and that running "claude" works in a regular terminal, then restart Obsidian.`
+        )
+      );
+      return;
+    }
+    if (err) {
+      this.fail(err);
+      return;
+    }
+    const partial = parseTranscript(this.current.lines, this.spec.vaultBasePath, this.spec.cwd, this.spec.maxTurns);
+    const detail = (_a = partial.resultErrorInfo) != null ? _a : this.stderr.trim() ? this.stderr.trim().slice(0, 2e3) : null;
+    const hint = detail && AUTH_FAILURE_PATTERN.test(detail) ? authTokenHint(this.spec.authToken, true) : "";
+    this.fail(new Error(`Cited: claude exited with code ${code}${detail ? `: ${detail}` : ""}${hint}`));
+  }
+};
+var IDLE_SHUTDOWN_MS = 5 * 6e4;
+var ClaudePool = class {
+  constructor() {
+    this.process = null;
+    this.idleTimer = null;
+  }
+  /** Starts a process for `spec` now, unless a matching one is ready. */
+  prewarm(spec) {
+    if (this.matching(spec)) {
+      this.resetIdleTimer();
+      return;
+    }
+    void this.replace(spec).catch((err) => console.warn("[Cited] couldn't start claude ahead of time", err));
+  }
+  /** A process for `spec`: the ready one if it matches, else a new one.
+   *  `warm` says which. */
+  async acquire(spec) {
+    this.clearIdleTimer();
+    const ready = this.matching(spec);
+    if (ready)
+      return { process: ready, warm: true };
+    return { process: await this.replace(spec), warm: false };
+  }
+  /** After a question: keep the process for a follow-up, for a while. */
+  release() {
+    this.resetIdleTimer();
+  }
+  dispose() {
+    var _a;
+    this.clearIdleTimer();
+    (_a = this.process) == null ? void 0 : _a.kill();
+    this.process = null;
+  }
+  matching(spec) {
+    const p = this.process;
+    return p && p.canAnswer(launchKey(spec), spec.resumeSessionId) ? p : null;
+  }
+  async replace(spec) {
+    this.dispose();
+    const started = await ClaudeProcess.start(spec);
+    if (this.process)
+      started.kill();
+    else
+      this.process = started;
+    this.resetIdleTimer();
+    return started;
+  }
+  resetIdleTimer() {
+    this.clearIdleTimer();
+    this.idleTimer = setTimeout(() => {
+      var _a;
+      if ((_a = this.process) == null ? void 0 : _a.busy)
+        return;
+      this.dispose();
+    }, IDLE_SHUTDOWN_MS);
+  }
+  clearIdleTimer() {
+    if (this.idleTimer)
+      clearTimeout(this.idleTimer);
+    this.idleTimer = null;
+  }
+};
+function queryCwd(vaultBasePath, scopePath) {
+  const cwd = scopePath ? path3.join(vaultBasePath, scopePath) : vaultBasePath;
+  if (scopePath && (!(0, import_fs3.existsSync)(cwd) || !(0, import_fs3.statSync)(cwd).isDirectory())) {
+    throw new Error(`Cited: scope folder "${scopePath}" doesn't exist in this vault.`);
+  }
+  return cwd;
+}
+async function runVaultQuery(options) {
+  const startedAt = Date.now();
+  const { spec, pool } = options;
+  const { process: claude, warm } = pool ? await pool.acquire(spec) : { process: await ClaudeProcess.start(spec), warm: false };
+  const prepMs = Date.now() - startedAt;
+  try {
+    const result = await claude.ask(options.prompt, options.callbacks);
+    const shift = (ms) => ms === null ? null : ms + prepMs;
+    const t = result.timings;
+    const timings = {
+      ...t,
+      totalMs: t.totalMs + prepMs,
+      prepMs,
+      readyMs: shift(t.readyMs),
+      answerStartMs: shift(t.answerStartMs),
+      citationsStartMs: shift(t.citationsStartMs),
+      warmStart: warm
+    };
+    console.log("[Cited] query timings", timings);
+    return { ...result, timings };
+  } finally {
+    if (pool)
+      pool.release();
+    else
+      claude.kill();
+  }
 }
 
 // src/retrieval/rank.ts
@@ -842,7 +997,7 @@ ${call.resultText}` : call.resultText);
 
 // src/state/ConversationStore.ts
 var fs = __toESM(require("fs/promises"));
-var path3 = __toESM(require("path"));
+var path4 = __toESM(require("path"));
 
 // src/util/emitter.ts
 var TypedEmitter = class {
@@ -1057,7 +1212,7 @@ var ConversationStore = class extends TypedEmitter {
     return { id: `conv${Date.now()}`, sessionId: null, turns: [], createdAt: Date.now() };
   }
   async persist() {
-    await fs.mkdir(path3.dirname(this.logFilePath), { recursive: true });
+    await fs.mkdir(path4.dirname(this.logFilePath), { recursive: true });
     const payload = { current: this.current, archived: this.archived };
     await fs.writeFile(this.logFilePath, JSON.stringify(payload, null, 2), "utf8");
   }
@@ -1065,7 +1220,7 @@ var ConversationStore = class extends TypedEmitter {
 
 // src/views/CitedView.ts
 var import_obsidian = require("obsidian");
-var path4 = __toESM(require("path"));
+var path5 = __toESM(require("path"));
 
 // src/util/stripMarkdown.ts
 function stripMarkdown(text) {
@@ -1203,7 +1358,7 @@ var CitedView = class extends import_obsidian.ItemView {
     summary.toggleClass("is-expanded", expanded);
     const chevron = summary.createEl("span", { cls: "cited-chevron", text: expanded ? "\u25BE" : "\u25B8" });
     const info = summary.createDiv({ cls: "cited-citation-info" });
-    info.createEl("span", { cls: "cited-citation-file", text: path4.basename(citation.file) });
+    info.createEl("span", { cls: "cited-citation-file", text: path5.basename(citation.file) });
     info.createEl("span", {
       cls: `cited-badge cited-badge-${citation.type}`,
       text: citation.type === "quote" ? "quoted" : "inferred"
@@ -1363,10 +1518,10 @@ ${body}`;
   const basePath = folderPath && folderPath !== "." ? `${folderPath}/Cited - ${titleFragment} - ${date}` : `Cited - ${titleFragment} - ${date}`;
   let file;
   for (let suffix = 0; ; suffix++) {
-    const path6 = (0, import_obsidian2.normalizePath)(`${basePath}${suffix > 0 ? ` (${suffix})` : ""}.md`);
-    if (app.vault.getAbstractFileByPath(path6))
+    const path7 = (0, import_obsidian2.normalizePath)(`${basePath}${suffix > 0 ? ` (${suffix})` : ""}.md`);
+    if (app.vault.getAbstractFileByPath(path7))
       continue;
-    file = await app.vault.create(path6, content);
+    file = await app.vault.create(path7, content);
     break;
   }
   await app.workspace.getLeaf(true).openFile(file);
@@ -1551,7 +1706,8 @@ var DEFAULT_SETTINGS = {
   showTimings: false,
   model: "sonnet",
   effort: "",
-  preloadNotes: true
+  preloadNotes: true,
+  keepClaudeReady: true
 };
 var MIN_MAX_TURNS = 1;
 var MAX_MAX_TURNS = 30;
@@ -1598,6 +1754,16 @@ var CitedSettingTab = class extends import_obsidian6.PluginSettingTab {
       (toggle) => toggle.setValue(this.plugin.settings.preloadNotes).onChange(async (value) => {
         this.plugin.settings.preloadNotes = value;
         await this.plugin.saveSettings();
+      })
+    );
+    new import_obsidian6.Setting(containerEl).setName("Keep Claude ready").setDesc(
+      "Keep Claude running in the background between questions, and start it as soon as the chat panel opens, so answers skip its start-up (a few seconds). It shuts down after 5 minutes without a question. Turn off if you'd rather nothing runs between questions."
+    ).addToggle(
+      (toggle) => toggle.setValue(this.plugin.settings.keepClaudeReady).onChange(async (value) => {
+        this.plugin.settings.keepClaudeReady = value;
+        await this.plugin.saveSettings();
+        if (!value)
+          this.plugin.stopReadyClaude();
       })
     );
     new import_obsidian6.Setting(containerEl).setName("Show response timing").setDesc("Show under each answer how long it took and where the time went: starting Claude, searching, writing the answer, and attaching sources.").addToggle(
@@ -1679,6 +1845,8 @@ var CitedSettingTab = class extends import_obsidian6.PluginSettingTab {
 // src/views/ChatView.ts
 var CHAT_VIEW_TYPE = "cited-chat";
 var LIVE_RENDER_MS = 80;
+var PREWARM_AFTER_RENDER_MS = 300;
+var PREWARM_AFTER_TYPING_MS = 900;
 function seconds(ms) {
   return `${(ms / 1e3).toFixed(1)}s`;
 }
@@ -1692,7 +1860,7 @@ function formatTimings(t) {
     phases.push(`pre-loaded ${notes} ${seconds(retrievalMs)}`);
   }
   if (t.readyMs !== null)
-    phases.push(`start-up ${seconds(t.readyMs - retrievalMs)}`);
+    phases.push(`start-up ${seconds(t.readyMs - retrievalMs)}${t.warmStart ? " (kept ready)" : ""}`);
   if (t.readyMs !== null && t.answerStartMs !== null) {
     const turns = t.searchTurns === 1 ? "1 turn" : `${t.searchTurns} turns`;
     phases.push(`searching ${seconds(t.answerStartMs - t.readyMs)} (${turns})`);
@@ -1730,6 +1898,7 @@ var ChatView = class extends import_obsidian7.ItemView {
     this.liveRenderSeq = 0;
     this.liveRenderTimer = null;
     this.livePhase = "searching";
+    this.prewarmTimer = null;
     this.render = () => {
       const container = this.contentEl;
       container.empty();
@@ -1761,6 +1930,8 @@ var ChatView = class extends import_obsidian7.ItemView {
         this.renderProgress(history);
       history.scrollTop = history.scrollHeight;
       this.renderInputRow(container, loading);
+      if (!loading)
+        this.schedulePrewarm(PREWARM_AFTER_RENDER_MS);
     };
     this.onStream = () => {
       const pending = this.plugin.conversationStore.getPending();
@@ -1793,6 +1964,22 @@ var ChatView = class extends import_obsidian7.ItemView {
     this.plugin.conversationStore.off("change", this.render);
     this.plugin.conversationStore.off("stream", this.onStream);
     this.resetLiveAnswer();
+    if (this.prewarmTimer !== null)
+      window.clearTimeout(this.prewarmTimer);
+  }
+  /** Asks the plugin to start claude ahead of the next question, for the
+   *  scope currently typed. Debounced: typing a folder name shouldn't start
+   *  a process per keystroke. */
+  schedulePrewarm(delayMs) {
+    if (this.prewarmTimer !== null)
+      window.clearTimeout(this.prewarmTimer);
+    this.prewarmTimer = window.setTimeout(() => {
+      this.prewarmTimer = null;
+      void this.plugin.prewarm(this.normalizedScope());
+    }, delayMs);
+  }
+  normalizedScope() {
+    return this.draftScopePath.trim().replace(/^\/+|\/+$/g, "") || null;
   }
   /** Live "how far along is it" status while a query is running, built from
    *  ConversationStore's progress state (populated turn-by-turn as the
@@ -1918,6 +2105,7 @@ var ChatView = class extends import_obsidian7.ItemView {
     scopeInput.disabled = loading;
     scopeInput.addEventListener("input", () => {
       this.draftScopePath = scopeInput.value;
+      this.schedulePrewarm(PREWARM_AFTER_TYPING_MS);
     });
     new FolderSuggest(this.app, scopeInput);
     const modelSelect = scopeRow.createEl("select", { cls: "cited-chat-model-select dropdown", attr: { "aria-label": "Model" } });
@@ -1931,6 +2119,7 @@ var ChatView = class extends import_obsidian7.ItemView {
     modelSelect.addEventListener("change", () => {
       this.plugin.settings.model = modelSelect.value;
       void this.plugin.saveSettings();
+      this.schedulePrewarm(PREWARM_AFTER_RENDER_MS);
     });
     const row = container.createDiv({ cls: "cited-chat-input-row" });
     const input = row.createEl("textarea", {
@@ -1960,9 +2149,11 @@ var ChatView = class extends import_obsidian7.ItemView {
     const question = ((_b = (_a = this.inputEl) == null ? void 0 : _a.value) != null ? _b : "").trim();
     if (!question)
       return;
-    const scopePath = this.draftScopePath.trim().replace(/^\/+|\/+$/g, "");
+    if (this.prewarmTimer !== null)
+      window.clearTimeout(this.prewarmTimer);
+    this.prewarmTimer = null;
     this.draftText = "";
-    void this.plugin.conversationStore.askQuestion(question, scopePath || null);
+    void this.plugin.conversationStore.askQuestion(question, this.normalizedScope());
   }
   openHistory() {
     const archived = this.plugin.conversationStore.listArchived();
@@ -1983,12 +2174,15 @@ var CitedPlugin = class extends import_obsidian8.Plugin {
     super(...arguments);
     this.settings = DEFAULT_SETTINGS;
     this.claudeBin = null;
+    /** Keeps a claude process ready between questions (Settings > Keep
+     *  Claude ready). */
+    this.claudePool = new ClaudePool();
   }
   async onload() {
     await this.loadSettings();
     this.addSettingTab(new CitedSettingTab(this.app, this));
     this.conversationStore = new ConversationStore(
-      path5.join(this.getPluginDir(), "conversations.json"),
+      path6.join(this.getPluginDir(), "conversations.json"),
       (question, resumeSessionId, scopePath, callbacks) => this.runQuery(question, resumeSessionId, scopePath, callbacks),
       (vaultRelativePath) => this.statMtime(vaultRelativePath)
     );
@@ -2009,6 +2203,40 @@ var CitedPlugin = class extends import_obsidian8.Plugin {
     });
     this.app.workspace.onLayoutReady(() => void this.revealViews({ onlyIfEnabled: true }));
   }
+  onunload() {
+    this.claudePool.dispose();
+  }
+  /** Starts claude ahead of the next question in the current conversation,
+   *  scoped to `scopePath`, so it's ready when the question is asked. A
+   *  no-op when one that matches is already running, or when the setting
+   *  is off. Called by the chat panel when it opens, after each answer, and
+   *  when the scope or model changes. */
+  async prewarm(scopePath) {
+    if (!this.settings.keepClaudeReady || this.conversationStore.isLoading())
+      return;
+    try {
+      this.claudePool.prewarm(await this.processSpec(scopePath, this.conversationStore.getConversation().sessionId));
+    } catch (e) {
+    }
+  }
+  /** Stops any ready process, e.g. after a setting that affects how claude
+   *  is started has changed or the feature was turned off. */
+  stopReadyClaude() {
+    this.claudePool.dispose();
+  }
+  async processSpec(scopePath, resumeSessionId) {
+    const vaultBasePath = this.getVaultBasePath();
+    return {
+      claudeBin: await this.getClaudeBin(),
+      vaultBasePath,
+      cwd: queryCwd(vaultBasePath, scopePath),
+      maxTurns: this.settings.maxTurns,
+      authToken: this.settings.claudeAuthToken || void 0,
+      model: this.settings.model || void 0,
+      effort: this.settings.effort || void 0,
+      resumeSessionId
+    };
+  }
   async loadSettings() {
     this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
   }
@@ -2023,7 +2251,7 @@ var CitedPlugin = class extends import_obsidian8.Plugin {
     return adapter.getBasePath();
   }
   getPluginDir() {
-    return path5.join(this.getVaultBasePath(), this.app.vault.configDir, "plugins", this.manifest.id);
+    return path6.join(this.getVaultBasePath(), this.app.vault.configDir, "plugins", this.manifest.id);
   }
   async getClaudeBin() {
     if (!this.claudeBin)
@@ -2031,21 +2259,15 @@ var CitedPlugin = class extends import_obsidian8.Plugin {
     return this.claudeBin;
   }
   async runQuery(question, resumeSessionId, scopePath, callbacks) {
-    const claudeBin = await this.getClaudeBin();
+    const spec = await this.processSpec(scopePath, resumeSessionId);
     const retrievalStartedAt = Date.now();
     const notes = this.settings.preloadNotes ? await this.findLikelyNotes(question, scopePath) : [];
     const retrievalMs = Date.now() - retrievalStartedAt;
     const result = await runVaultQuery({
-      claudeBin,
-      vaultBasePath: this.getVaultBasePath(),
+      spec,
       prompt: buildVaultQuestionPrompt(question, scopePath, notes),
-      maxTurns: this.settings.maxTurns,
-      scopePath,
-      resumeSessionId,
       callbacks,
-      authToken: this.settings.claudeAuthToken || void 0,
-      model: this.settings.model || void 0,
-      effort: this.settings.effort || void 0
+      pool: this.settings.keepClaudeReady ? this.claudePool : void 0
     });
     const configPrefix = `${this.app.vault.configDir}/`;
     const toolCalls = [

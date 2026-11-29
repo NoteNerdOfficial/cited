@@ -1,11 +1,9 @@
 import { spawn } from "child_process";
-import { existsSync, statSync } from "fs";
-import * as readline from "readline";
+import { statSync } from "fs";
 import * as path from "path";
 import { tmpdir } from "os";
 import { isEnoent } from "../util/errors";
 import { resolveLoginShellEnv } from "./claudeBin";
-import { StreamTextTracker } from "./streamText";
 import type { QueryTimings } from "../model";
 
 export interface ToolCallRecord {
@@ -68,7 +66,7 @@ export interface QueryRunResult {
 // (e.g. proxied) network. 39s was observed for 9 turns in one
 // real max-turns case, so 300s gives real headroom up to the 30-turn
 // settings ceiling without being effectively unbounded.
-const TIMEOUT_MS = 300_000;
+export const TIMEOUT_MS = 300_000;
 const TEST_TIMEOUT_MS = 30_000;
 
 /** Every non-interactive `claude` call needs these, not just
@@ -81,13 +79,13 @@ const TEST_TIMEOUT_MS = 30_000;
  *  instead of blocking on an approval prompt nobody can answer. Not
  *  --bare, which also disables OAuth-token login. Ported from Terminus's
  *  headlessAssist.ts and speech-to-text's claude-code-cli-provider.ts. */
-const NON_INTERACTIVE_ARGS = ["--strict-mcp-config", "--permission-mode", "dontAsk"];
+export const NON_INTERACTIVE_ARGS = ["--strict-mcp-config", "--permission-mode", "dontAsk"];
 
-const AUTH_FAILURE_PATTERN = /not logged in|please run.*login|authenticat|\b401\b|invalid.*token|oauth/i;
+export const AUTH_FAILURE_PATTERN = /not logged in|please run.*login|authenticat|\b401\b|invalid.*token|oauth/i;
 
 /** Pointer at the auth-token setting, only when no token is in use yet --
  *  confident for an explicit auth error, hedged for an unexplained hang. */
-function authTokenHint(authToken: string | undefined, confident: boolean): string {
+export function authTokenHint(authToken: string | undefined, confident: boolean): string {
   if (authToken) return "";
   const lead = confident ? "" : "If this keeps happening, try this: ";
   return ` ${lead}Run "claude setup-token" in a regular terminal and paste the token into Cited's settings under "Claude Code auth token".`;
@@ -100,7 +98,7 @@ function authTokenHint(authToken: string | undefined, confident: boolean): strin
  *  app's Keychain item can raise an off-screen consent dialog that never
  *  resolves) -- CLAUDE_CODE_OAUTH_TOKEN bypasses that read entirely. Left
  *  unset when no token is configured, so the default stays the Keychain. */
-async function buildSpawnEnv(authToken: string | undefined): Promise<NodeJS.ProcessEnv> {
+export async function buildSpawnEnv(authToken: string | undefined): Promise<NodeJS.ProcessEnv> {
   const loginShellEnv = await resolveLoginShellEnv();
   const env: NodeJS.ProcessEnv = { ...process.env, ...loginShellEnv };
   if (authToken) env.CLAUDE_CODE_OAUTH_TOKEN = authToken;
@@ -218,7 +216,7 @@ function describeToolUse(block: Record<string, unknown>): string {
  *  only ever used for the transient "what's it doing right now" status
  *  line. Caller is responsible for confirming event.type === "assistant"
  *  first (see runVaultQuery's rl.on("line") handler). */
-function describeAssistantEvent(event: Record<string, unknown>, turn: number, maxTurns: number): QueryProgress {
+export function describeAssistantEvent(event: Record<string, unknown>, turn: number, maxTurns: number): QueryProgress {
   const message = event.message as { content?: unknown[] } | undefined;
   const blocks = Array.isArray(message?.content) ? (message!.content as Array<Record<string, unknown>>) : [];
   const toolBlock = blocks.find((b) => b?.type === "tool_use");
@@ -327,193 +325,6 @@ export function parseTranscript(
   }
 
   return { rawAnswer, toolCalls, sessionId, resultErrorInfo, apiMs };
-}
-
-/**
- * Runs `claude -p <prompt>` as an agentic, read-only vault search: Claude is
- * given Read/Grep/Glob and searches the vault itself, and we capture every
- * tool call's exact input/output from the stream-json event log. That
- * transcript -- not Claude's own prose -- is the source of truth for which
- * files were actually opened and what they actually contained; parseAnswer.ts
- * cross-checks Claude's claimed citations against it before trusting any of
- * them. See the design notes
- * for the full rationale.
- */
-export interface VaultQueryOptions {
-  claudeBin: string;
-  vaultBasePath: string;
-  prompt: string;
-  maxTurns: number;
-  scopePath: string | null;
-  resumeSessionId?: string | null;
-  callbacks?: QueryCallbacks;
-  authToken?: string;
-  /** A `--model` alias ("sonnet", "opus", "haiku"...) or full id; empty or
-   *  absent uses the CLI's own default. */
-  model?: string;
-  /** `--effort`: how much the model thinks before answering. Empty or
-   *  absent uses the model's default. */
-  effort?: string;
-}
-
-export async function runVaultQuery(options: VaultQueryOptions): Promise<QueryRunResult> {
-  const { claudeBin, vaultBasePath, prompt, maxTurns, scopePath, resumeSessionId, callbacks, authToken, model: requestedModel, effort } = options;
-  const startedAt = Date.now();
-  // Real execution-level scoping, not just a prompt request: Glob/Grep both
-  // default to searching their own cwd when Claude doesn't pass an explicit
-  // path, so spawning inside the scoped folder means an unscoped Glob/Grep
-  // call is *already* confined to it -- no tokens spent reading files
-  // outside the requested folder just to discard their citations afterward.
-  // Not a hard sandbox (Claude could still pass an absolute path elsewhere),
-  // which is why parseAnswer.ts's isWithinScope filter stays as a backstop.
-  const queryCwd = scopePath ? path.join(vaultBasePath, scopePath) : vaultBasePath;
-  if (scopePath && (!existsSync(queryCwd) || !statSync(queryCwd).isDirectory())) {
-    throw new Error(`Cited: scope folder "${scopePath}" doesn't exist in this vault.`);
-  }
-
-  // Obsidian's Electron process doesn't inherit the login shell's env (proxy
-  // vars a network may require, etc.) -- without this, `claude`
-  // can silently hang trying to reach the API directly instead of failing
-  // fast, which is indistinguishable from a slow query until the timeout.
-  const env = await buildSpawnEnv(authToken);
-  const prepMs = Date.now() - startedAt;
-
-  return new Promise((resolve, reject) => {
-    const args = [
-      "-p",
-      prompt,
-      "--allowedTools",
-      "Read,Grep,Glob",
-      // Belt-and-suspenders: observed --allowedTools alone still letting a
-      // Bash tool_use through in manual testing (likely a quirk of testing
-      // from a nested claude session, but cheap to guard against
-      // regardless) -- this plugin's entire premise is read-only search,
-      // so Bash is explicitly denied on top of only allow-listing the
-      // read-only tools.
-      "--disallowedTools",
-      "Bash",
-      "--output-format",
-      "stream-json",
-      "--verbose",
-      // Token-by-token stream_event lines, so the answer can be shown while
-      // it's being written rather than only once the whole run is done.
-      "--include-partial-messages",
-      "--max-turns",
-      String(maxTurns),
-      ...NON_INTERACTIVE_ARGS,
-    ];
-    // Carries prior turns' context forward within the same conversation
-    // (confirmed working via manual testing: a second call with --resume
-    // <id> correctly recalled something only mentioned in the first call).
-    if (resumeSessionId) args.push("--resume", resumeSessionId);
-    if (requestedModel) args.push("--model", requestedModel);
-    if (effort) args.push("--effort", effort);
-
-    // stdin explicitly closed (matches `< /dev/null`): we never pipe
-    // anything in, but an open, unwritten stdin pipe (spawn()'s default)
-    // makes claude wait ~3s to see if piped input is coming, which has been
-    // observed to end in a non-zero exit rather than just a delay.
-    const child = spawn(claudeBin, args, {
-      cwd: queryCwd,
-      env,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-
-    const rawLines: string[] = [];
-    let stderr = "";
-    let settled = false;
-
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      child.kill();
-      reject(new Error(`Cited: claude timed out after ${TIMEOUT_MS / 1000}s.${authTokenHint(authToken, false)}`));
-    }, TIMEOUT_MS);
-
-    let turn = 0;
-    let readyAt: number | null = null;
-    let model: string | null = null;
-    const textTracker = new StreamTextTracker();
-    const rl = readline.createInterface({ input: child.stdout });
-    rl.on("line", (line) => {
-      if (!line.trim()) return;
-      let event: Record<string, unknown>;
-      try {
-        event = JSON.parse(line);
-      } catch {
-        rawLines.push(line);
-        return; // stray non-JSON output; parseTranscript already tolerates this too
-      }
-      const now = Date.now();
-      // Partial-message deltas only drive the live answer; parseTranscript
-      // works from the complete assistant/user events, so these aren't kept.
-      if (event.type === "stream_event") {
-        const text = textTracker.handle(event.event, now);
-        if (text !== null) callbacks?.onAnswerText?.(text);
-        return;
-      }
-      rawLines.push(line);
-      if (event.type === "system" && event.subtype === "init" && readyAt === null) {
-        readyAt = now;
-        if (typeof event.model === "string") model = event.model;
-      }
-      const onProgress = callbacks?.onProgress;
-      if (!onProgress) return;
-      // Every assistant event is a new turn against claude's own --max-turns
-      // cap, whether or not it contains a tool call (a turn can be pure
-      // reasoning/the final answer), so the counter increments regardless.
-      if (event.type !== "assistant") return;
-      turn++;
-      onProgress(describeAssistantEvent(event, turn, maxTurns));
-    });
-
-    child.stderr.on("data", (chunk: Buffer) => {
-      stderr += chunk.toString();
-    });
-
-    child.on("error", (err) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (isEnoent(err)) {
-        reject(
-          new Error(
-            `Cited couldn't find the claude CLI (looked for "${claudeBin}"). Make sure Claude Code is installed and that running "claude" works in a regular terminal, then restart Obsidian.`
-          )
-        );
-        return;
-      }
-      reject(err);
-    });
-
-    child.on("close", (code) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      const { apiMs, ...result } = parseTranscript(rawLines, vaultBasePath, queryCwd, maxTurns);
-      const sinceStart = (at: number | null) => (at === null ? null : at - startedAt);
-      const timings: QueryTimings = {
-        totalMs: Date.now() - startedAt,
-        prepMs,
-        readyMs: sinceStart(readyAt),
-        answerStartMs: sinceStart(textTracker.answerStartedAt()),
-        citationsStartMs: sinceStart(textTracker.citationsStartedAt()),
-        searchTurns: textTracker.searchTurns(),
-        apiMs,
-        model,
-      };
-      console.log("[Cited] query timings", timings);
-      if (code !== 0 && !result.rawAnswer) {
-        // Prefer the JSON stream's own error info (claude often reports
-        // failures there, not stderr) over stderr, over a bare exit code.
-        const detail = result.resultErrorInfo ?? (stderr ? stderr.slice(0, 2000) : null);
-        const hint = detail && AUTH_FAILURE_PATTERN.test(detail) ? authTokenHint(authToken, true) : "";
-        reject(new Error(`Cited: claude exited with code ${code}${detail ? `: ${detail}` : ""}${hint}`));
-        return;
-      }
-      resolve({ ...result, timings });
-    });
-  });
 }
 
 /** Backs the settings tab's Test button: a minimal, tool-less round trip

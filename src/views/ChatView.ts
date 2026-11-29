@@ -13,6 +13,8 @@ import { MODEL_OPTIONS } from "../settings";
 export const CHAT_VIEW_TYPE = "cited-chat";
 
 const LIVE_RENDER_MS = 80;
+const PREWARM_AFTER_RENDER_MS = 300;
+const PREWARM_AFTER_TYPING_MS = 900;
 
 function seconds(ms: number): string {
   return `${(ms / 1000).toFixed(1)}s`;
@@ -31,7 +33,7 @@ export function formatTimings(t: QueryTimings): string {
     const notes = t.prefetchedNotes === 1 ? "1 note" : `${t.prefetchedNotes} notes`;
     phases.push(`pre-loaded ${notes} ${seconds(retrievalMs)}`);
   }
-  if (t.readyMs !== null) phases.push(`start-up ${seconds(t.readyMs - retrievalMs)}`);
+  if (t.readyMs !== null) phases.push(`start-up ${seconds(t.readyMs - retrievalMs)}${t.warmStart ? " (kept ready)" : ""}`);
   if (t.readyMs !== null && t.answerStartMs !== null) {
     const turns = t.searchTurns === 1 ? "1 turn" : `${t.searchTurns} turns`;
     phases.push(`searching ${seconds(t.answerStartMs - t.readyMs)} (${turns})`);
@@ -67,6 +69,7 @@ export class ChatView extends ItemView {
   private liveRenderSeq = 0;
   private liveRenderTimer: number | null = null;
   private livePhase: LivePhase = "searching";
+  private prewarmTimer: number | null = null;
 
   constructor(leaf: WorkspaceLeaf, private plugin: CitedPlugin) {
     super(leaf);
@@ -94,6 +97,7 @@ export class ChatView extends ItemView {
     this.plugin.conversationStore.off("change", this.render);
     this.plugin.conversationStore.off("stream", this.onStream);
     this.resetLiveAnswer();
+    if (this.prewarmTimer !== null) window.clearTimeout(this.prewarmTimer);
   }
 
   private render = (): void => {
@@ -138,7 +142,25 @@ export class ChatView extends ItemView {
     history.scrollTop = history.scrollHeight;
 
     this.renderInputRow(container, loading);
+    // Opening the panel, finishing an answer and switching conversation all
+    // land here: get claude ready for whatever's asked next.
+    if (!loading) this.schedulePrewarm(PREWARM_AFTER_RENDER_MS);
   };
+
+  /** Asks the plugin to start claude ahead of the next question, for the
+   *  scope currently typed. Debounced: typing a folder name shouldn't start
+   *  a process per keystroke. */
+  private schedulePrewarm(delayMs: number): void {
+    if (this.prewarmTimer !== null) window.clearTimeout(this.prewarmTimer);
+    this.prewarmTimer = window.setTimeout(() => {
+      this.prewarmTimer = null;
+      void this.plugin.prewarm(this.normalizedScope());
+    }, delayMs);
+  }
+
+  private normalizedScope(): string | null {
+    return this.draftScopePath.trim().replace(/^\/+|\/+$/g, "") || null;
+  }
 
   /** Live "how far along is it" status while a query is running, built from
    *  ConversationStore's progress state (populated turn-by-turn as the
@@ -296,6 +318,7 @@ export class ChatView extends ItemView {
     scopeInput.disabled = loading;
     scopeInput.addEventListener("input", () => {
       this.draftScopePath = scopeInput.value;
+      this.schedulePrewarm(PREWARM_AFTER_TYPING_MS);
     });
     new FolderSuggest(this.app, scopeInput);
 
@@ -312,6 +335,7 @@ export class ChatView extends ItemView {
     modelSelect.addEventListener("change", () => {
       this.plugin.settings.model = modelSelect.value;
       void this.plugin.saveSettings();
+      this.schedulePrewarm(PREWARM_AFTER_RENDER_MS);
     });
 
     const row = container.createDiv({ cls: "cited-chat-input-row" });
@@ -341,9 +365,10 @@ export class ChatView extends ItemView {
     if (this.plugin.conversationStore.isLoading()) return;
     const question = (this.inputEl?.value ?? "").trim();
     if (!question) return;
-    const scopePath = this.draftScopePath.trim().replace(/^\/+|\/+$/g, "");
+    if (this.prewarmTimer !== null) window.clearTimeout(this.prewarmTimer);
+    this.prewarmTimer = null;
     this.draftText = "";
-    void this.plugin.conversationStore.askQuestion(question, scopePath || null);
+    void this.plugin.conversationStore.askQuestion(question, this.normalizedScope());
   }
 
   private openHistory(): void {

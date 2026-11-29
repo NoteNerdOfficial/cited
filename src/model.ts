@@ -61,6 +61,9 @@ export interface QueryTimings {
   retrievalMs?: number;
   /** How many notes were handed to Claude up front. */
   prefetchedNotes?: number;
+  /** True when the question went to a claude process that was already
+   *  running (see claudeProcess.ts's ClaudePool), skipping start-up. */
+  warmStart?: boolean;
 }
 
 export interface CitedAnswer {
