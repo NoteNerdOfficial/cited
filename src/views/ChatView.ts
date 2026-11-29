@@ -1,10 +1,10 @@
-import { Component, ItemView, MarkdownRenderer, Notice, setIcon, TFile, WorkspaceLeaf } from "obsidian";
+import { Component, ItemView, MarkdownRenderer, Menu, Notice, setIcon, TFile, WorkspaceLeaf } from "obsidian";
 import { CitedAnswer, QueryTimings, QuestionContext } from "../model";
 import { LivePhase, visibleAnswerText } from "../claude/streamText";
-import { claimNumbers, tallyCitations } from "../citations/markers";
-import { decorateAnswer } from "../citations/decorate";
+import { claimNumbers, claimStrength, tallyCitations } from "../citations/markers";
+import { AnswerSentence, decorateAnswer } from "../citations/decorate";
 import { copyAnswerWithCitations, exportAnswerToNote, insertAnswerAtCursor } from "../export/exportToNote";
-import { FolderSuggest } from "../ui/FolderSuggest";
+import { FolderPicker } from "../ui/FolderPicker";
 import { ClaimPopover } from "../ui/ClaimPopover";
 import { iconButton } from "../ui/excerpt";
 import { errorMessage } from "../util/errors";
@@ -15,11 +15,11 @@ export const CHAT_VIEW_TYPE = "cited-chat";
 
 const LIVE_RENDER_MS = 80;
 const PREWARM_AFTER_RENDER_MS = 300;
-const PREWARM_AFTER_TYPING_MS = 900;
 const FOCUS_HIGHLIGHT_MS = 2500;
 /** Below this share of sentences sourced, the verdict shows as a warning. */
 const LOW_COVERAGE = 0.6;
 const LIVE_STEPS_SHOWN = 5;
+const INPUT_MAX_HEIGHT = 200;
 
 const EXAMPLE_QUESTIONS = [
   "Summarize what my notes say about …",
@@ -57,6 +57,8 @@ export function formatTimings(t: QueryTimings): string {
   return phases.length ? `${head} — ${phases.join(" · ")}` : head;
 }
 
+const STRENGTH_LABEL = { strong: "Strong", moderate: "Moderate", weak: "Weak" } as const;
+
 function plural(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`;
 }
@@ -87,11 +89,14 @@ interface HighlightWindow {
 export class ChatView extends ItemView {
   private historyEl!: HTMLElement;
   private inputEl!: HTMLTextAreaElement;
-  private scopeInput!: HTMLInputElement;
-  private scopeClear!: HTMLButtonElement;
+  private scopeBtn!: HTMLButtonElement;
   private modelSelect!: HTMLSelectElement;
   private sendBtn!: HTMLButtonElement;
   private contextRow!: HTMLElement;
+  private hintEl!: HTMLElement;
+
+  /** The folder the next question is limited to ("" for the whole vault). */
+  private scopePath = "";
 
   /** What the next question is about (set by "Ask about this note" and
    *  similar); shown as a chip above the question box. */
@@ -121,6 +126,8 @@ export class ChatView extends ItemView {
   private sourced: HighlightLike | null = null;
   private focused: HighlightLike | null = null;
   private unsourced: HighlightLike | null = null;
+  /** The sentence under the pointer in the coverage strip. */
+  private hovered: HighlightLike | null = null;
 
   constructor(leaf: WorkspaceLeaf, private plugin: CitedPlugin) {
     super(leaf);
@@ -173,6 +180,7 @@ export class ChatView extends ItemView {
     registry?.delete("cited-sourced");
     registry?.delete("cited-focus");
     registry?.delete("cited-unsourced");
+    registry?.delete("cited-hover");
     if (this.prewarmTimer !== null) window.clearTimeout(this.prewarmTimer);
     if (this.focusTimer !== null) window.clearTimeout(this.focusTimer);
   }
@@ -184,8 +192,8 @@ export class ChatView extends ItemView {
 
   /** Narrows the next question to `folder` ("" for the whole vault). */
   setScope(folder: string): void {
-    this.scopeInput.value = folder;
-    this.updateScopeClear();
+    this.scopePath = folder.trim().replace(/^\/+|\/+$/g, "");
+    this.renderScope();
     this.schedulePrewarm(PREWARM_AFTER_RENDER_MS);
     this.focusInput();
   }
@@ -203,7 +211,9 @@ export class ChatView extends ItemView {
     this.sourced = new win.Highlight();
     this.focused = new win.Highlight();
     this.unsourced = new win.Highlight();
+    this.hovered = new win.Highlight();
     win.CSS.highlights.set("cited-sourced", this.sourced);
+    win.CSS.highlights.set("cited-hover", this.hovered);
     win.CSS.highlights.set("cited-focus", this.focused);
     win.CSS.highlights.set("cited-unsourced", this.unsourced);
   }
@@ -255,6 +265,7 @@ export class ChatView extends ItemView {
     }
     this.turns.clear();
     this.focused?.clear();
+    this.hovered?.clear();
   }
 
   private buildEmptyState(): HTMLElement {
@@ -268,6 +279,7 @@ export class ChatView extends ItemView {
       const button = examples.createEl("button", { cls: "cited-example", text: example, attr: { type: "button" } });
       button.addEventListener("click", () => {
         this.inputEl.value = example;
+        this.fitInput();
         this.inputEl.focus();
         const gap = example.indexOf("…");
         if (gap !== -1) this.inputEl.setSelectionRange(gap, gap + 1);
@@ -275,7 +287,7 @@ export class ChatView extends ItemView {
     }
     el.createEl("p", {
       cls: "cited-empty-hint",
-      text: "To ask about one folder only, type it in the folder field, or use the target button for the current note's folder.",
+      text: "To ask about one folder only, pick it from the folder button beside the question box.",
     });
     return el;
   }
@@ -300,8 +312,9 @@ export class ChatView extends ItemView {
     this.turns.set(turn.turnId, rendered);
     const el = rendered.el;
 
-    this.renderTurnMeta(el, turn.scopePath, turn.context);
     el.createDiv({ cls: "cited-turn-question", text: turn.question });
+    this.renderTurnMeta(el, turn.scopePath, turn.context);
+    const verdict = el.createDiv({ cls: "cited-verdict" });
     const answerEl = el.createDiv({ cls: "cited-turn-answer" });
     if (turn.partial) {
       el.createDiv({
@@ -310,11 +323,8 @@ export class ChatView extends ItemView {
       });
     }
     const footer = el.createDiv({ cls: "cited-turn-footer" });
-    const verdict = footer.createDiv({ cls: "cited-verdict" });
-    const details = footer.createDiv({ cls: "cited-turn-details" });
-    const breakdown = details.createDiv({ cls: "cited-turn-breakdown" });
-    this.renderTurnActions(details.createDiv({ cls: "cited-turn-actions" }), turn);
-    if (turn.steps?.length) this.renderTrail(el, turn.steps);
+    this.renderTurnActions(footer, turn);
+    if (turn.steps?.length) this.renderTrail(el, footer, turn.steps);
     if (this.plugin.settings.showTimings && turn.timings) {
       el.createDiv({ cls: "cited-turn-timings", text: formatTimings(turn.timings) });
     }
@@ -330,8 +340,12 @@ export class ChatView extends ItemView {
         onHover: (claimId, marker) => {
           const claim = turn.claims.find((c) => c.id === claimId);
           if (claim) this.popover.scheduleShow(marker, claim, numbers.get(claimId) ?? 0);
+          this.markSegments(verdict, claimId);
         },
-        onHoverEnd: () => this.popover.scheduleHide(),
+        onHoverEnd: () => {
+          this.popover.scheduleHide();
+          this.markSegments(verdict, null);
+        },
         onOpen: (claimId, marker) => {
           const claim = turn.claims.find((c) => c.id === claimId);
           if (claim) this.popover.open(marker, claim, numbers.get(claimId) ?? 0);
@@ -340,81 +354,140 @@ export class ChatView extends ItemView {
       rendered.ranges = decorated.ranges;
       rendered.unsourced = decorated.unsourced;
       for (const range of decorated.ranges.values()) this.sourced?.add(range);
-      this.renderVerdict(verdict, rendered, turn, decorated.coverage);
-      this.renderBreakdown(breakdown, turn);
+      this.renderVerdict(verdict, rendered, turn, decorated.coverage, decorated.sentences);
     });
     return rendered;
   }
 
+  /** The folder and note a question was limited to, under the question. */
   private renderTurnMeta(el: HTMLElement, scopePath: string | null, context: QuestionContext | undefined): void {
-    if (!scopePath && !context) return;
     const meta = el.createDiv({ cls: "cited-turn-meta" });
-    if (scopePath) meta.createSpan({ cls: "cited-chip", text: `in ${scopePath}` });
-    if (context) meta.createSpan({ cls: "cited-chip", text: contextLabel(context) });
+    setIcon(meta.createSpan({ cls: "cited-turn-meta-icon", attr: { "aria-hidden": "true" } }), "folder");
+    meta.createSpan({ text: scopePath ?? "Whole vault", attr: scopePath ? { title: scopePath } : {} });
+    if (context) {
+      meta.createSpan({ cls: "cited-turn-meta-sep", text: "·", attr: { "aria-hidden": "true" } });
+      meta.createSpan({ text: contextLabel(context) });
+    }
   }
 
-  /** The answer's verdict, first thing under it: a small meter and "4 of
-   *  13 sentences sourced", in the warning colour when under
-   *  LOW_COVERAGE, with a toggle that tints the sentences nothing backs. */
-  private renderVerdict(el: HTMLElement, rendered: RenderedTurn, turn: CitedAnswer, coverage: { covered: number; total: number }): void {
+  /** The verdict, first thing above the answer: "5 of 7 sentences
+   *  sourced", a button that tints the sentences nothing backs, and a strip
+   *  with one segment per sentence (as wide as the sentence is long),
+   *  coloured by how well it's backed. Hovering a segment points out its
+   *  sentence; clicking it goes to the sentence and its claim. */
+  private renderVerdict(
+    el: HTMLElement,
+    rendered: RenderedTurn,
+    turn: CitedAnswer,
+    coverage: { covered: number; total: number },
+    sentences: AnswerSentence[]
+  ): void {
     el.empty();
     const total = coverage.total;
     const ratio = turn.claims.length === 0 ? 0 : total === 0 ? 1 : coverage.covered / total;
     el.toggleClass("is-low", ratio < LOW_COVERAGE);
-    el.toggleClass("is-full", ratio >= 1);
 
-    const meter = el.createDiv({ cls: "cited-meter", attr: { "aria-hidden": "true" } });
-    meter.createDiv({ cls: "cited-meter-fill" }).style.width = `${Math.round(ratio * 100)}%`;
-
-    let text: string;
-    if (turn.claims.length === 0) text = "Nothing in this answer is backed by a note";
-    else if (total === 0) text = "Sourced";
-    else if (coverage.covered === total) text = `All ${plural(total, "sentence")} sourced`;
-    else text = `${coverage.covered} of ${plural(total, "sentence")} sourced`;
-    el.createSpan({ cls: "cited-verdict-text", text, attr: { title: "Underlined text is backed by a source; the rest isn't." } });
-
-    if (rendered.unsourced.length === 0 || turn.claims.length === 0) return;
-    const toggle = el.createEl("button", { cls: "cited-verdict-toggle", attr: { type: "button", "aria-pressed": "false" } });
-    const update = (on: boolean) => {
-      toggle.setText(on ? "Hide unsourced" : "Show unsourced");
-      toggle.setAttribute("aria-pressed", String(on));
-      for (const range of rendered.unsourced) {
-        if (on) this.unsourced?.add(range);
-        else this.unsourced?.delete(range);
+    const line = el.createDiv({ cls: "cited-verdict-line" });
+    const files = tallyCitations(turn).files;
+    if (turn.claims.length === 0) {
+      line.createSpan({ cls: "cited-verdict-text", text: "Nothing in this answer is backed by a note" });
+    } else {
+      const text = line.createSpan({ cls: "cited-verdict-text", attr: { title: "Underlined text is backed by a source; the rest isn't." } });
+      if (total === 0) text.createEl("strong", { text: "Sourced" });
+      else if (coverage.covered === total) {
+        text.createEl("strong", { text: `All ${total}` });
+        text.appendText(` ${total === 1 ? "sentence" : "sentences"} sourced`);
+      } else {
+        text.createEl("strong", { text: `${coverage.covered} of ${total}` });
+        text.appendText(` ${total === 1 ? "sentence" : "sentences"} sourced`);
       }
-    };
-    update(false);
-    toggle.addEventListener("click", () => update(toggle.getAttribute("aria-pressed") !== "true"));
+      line.createSpan({ cls: "cited-verdict-files", text: `· ${plural(files, "note")}` });
+    }
+
+    const unsourced = rendered.unsourced.length;
+    if (unsourced > 0 && turn.claims.length > 0) {
+      const toggle = line.createEl("button", {
+        cls: "cited-verdict-toggle",
+        attr: { type: "button", "aria-pressed": "false", title: "Tint the sentences no note backs" },
+      });
+      toggle.createSpan({ cls: "cited-verdict-dot", attr: { "aria-hidden": "true" } });
+      toggle.createSpan({ text: `${unsourced} unsourced` });
+      toggle.addEventListener("click", () => {
+        const on = toggle.getAttribute("aria-pressed") !== "true";
+        toggle.setAttribute("aria-pressed", String(on));
+        for (const range of rendered.unsourced) {
+          if (on) this.unsourced?.add(range);
+          else this.unsourced?.delete(range);
+        }
+      });
+    }
+
+    if (turn.claims.length > 0 && sentences.length > 0) this.renderStrip(el, turn, sentences);
+    this.renderVerdictNote(el, turn);
   }
 
-  /** The secondary detail: how the citations checked out, and a next step
-   *  when nothing did. */
-  private renderBreakdown(el: HTMLElement, turn: CitedAnswer): void {
-    el.empty();
+  private renderStrip(el: HTMLElement, turn: CitedAnswer, sentences: AnswerSentence[]): void {
+    const strip = el.createDiv({ cls: "cited-strip", attr: { role: "group", "aria-label": "Sources, sentence by sentence" } });
+    const numbers = claimNumbers(turn);
+    for (const sentence of sentences) {
+      const claim = sentence.claimId ? turn.claims.find((c) => c.id === sentence.claimId) : undefined;
+      const strength = claim ? claimStrength(claim.citations) : null;
+      const n = claim ? numbers.get(claim.id) : undefined;
+      const label = strength ? `${STRENGTH_LABEL[strength]}: claim ${n}` : "Unsourced";
+      const preview = sentence.range.toString().trim();
+      const segment = strip.createEl("button", {
+        cls: `cited-strip-segment is-${strength ?? "unsourced"}`,
+        attr: { type: "button", title: `${label} · ${preview.length > 80 ? `${preview.slice(0, 80)}…` : preview}`, "aria-label": `${label}: ${preview}` },
+      });
+      segment.style.flexGrow = String(sentence.length);
+      if (claim) segment.dataset.claimId = claim.id;
+      segment.addEventListener("mouseenter", () => this.hovered?.add(sentence.range));
+      segment.addEventListener("mouseleave", () => this.hovered?.clear());
+      segment.addEventListener("click", () => {
+        sentence.range.startContainer.parentElement?.scrollIntoView({ behavior: "smooth", block: "center" });
+        if (claim) {
+          this.plugin.conversationStore.focusClaim(claim.id);
+          this.flashClaim(claim.id);
+        } else {
+          this.hovered?.add(sentence.range);
+          window.setTimeout(() => this.hovered?.clear(), FOCUS_HIGHLIGHT_MS);
+        }
+      });
+    }
+  }
+
+  /** Lights the strip segments of one claim while its marker is hovered. */
+  private markSegments(verdict: HTMLElement, claimId: string | null): void {
+    verdict.querySelectorAll<HTMLElement>(".cited-strip-segment").forEach((segment) => {
+      segment.toggleClass("is-active", claimId !== null && segment.dataset.claimId === claimId);
+    });
+    verdict.querySelector(".cited-strip")?.toggleClass("has-active", claimId !== null);
+  }
+
+  /** What needs a second look, under the strip: citations that didn't
+   *  check out, and a next step when nothing did. */
+  private renderVerdictNote(el: HTMLElement, turn: CitedAnswer): void {
     if (turn.claims.length === 0) {
       const why = turn.droppedClaims ? "Claude's citations didn't check out against what it read. " : "";
       const next = turn.scopePath ? "Try other words for the topic, or search a wider folder." : "Try other words for the topic, or ask about a specific note.";
-      el.setText(`${why}${next}`);
+      el.createDiv({ cls: "cited-verdict-note", text: `${why}${next}` });
       return;
     }
     const tally = tallyCitations(turn);
-    const parts: Array<{ text: string; cls?: string; help?: string }> = [];
-    if (tally.quoted) parts.push({ text: `${tally.quoted} quoted` });
-    if (tally.inferred) parts.push({ text: `${tally.inferred} inferred` });
-    if (tally.unlocated) parts.push({ text: `${tally.unlocated} unlocated`, cls: "cited-warning", help: "Paraphrases whose passage couldn't be found in the note." });
-    if (tally.notFound) parts.push({ text: `${tally.notFound} quote${tally.notFound === 1 ? "" : "s"} not found`, cls: "cited-warning" });
-    parts.push({ text: plural(tally.files, "file") });
+    const parts: Array<{ text: string; help: string }> = [];
+    if (tally.notFound) parts.push({ text: `${tally.notFound} quote${tally.notFound === 1 ? "" : "s"} not found`, help: "Claude called these quotes, but they aren't in what it read." });
+    if (tally.unlocated) parts.push({ text: `${tally.unlocated} passage${tally.unlocated === 1 ? "" : "s"} not found`, help: "Paraphrases whose passage couldn't be found in the note." });
     if (turn.droppedClaims) {
       parts.push({
         text: `${plural(turn.droppedClaims, "claim")} dropped`,
-        cls: "cited-warning",
         help: "Claude cited notes it never opened (or outside the folder) for these; they were removed.",
       });
     }
+    if (parts.length === 0) return;
+    const note = el.createDiv({ cls: "cited-verdict-note is-warning" });
     parts.forEach((part, i) => {
-      if (i > 0) el.appendText(" · ");
-      const span = el.createSpan({ text: part.text, cls: part.cls });
-      if (part.help) span.setAttribute("title", part.help);
+      if (i > 0) note.appendText(" · ");
+      note.createSpan({ text: part.text, attr: { title: part.help } });
     });
   }
 
@@ -432,12 +505,21 @@ export class ChatView extends ItemView {
     action("file-plus-2", "Export", "Export to a new note", run(() => exportAnswerToNote(this.app, turn, this.plugin.settings.citationsFolder), "export"));
   }
 
-  /** The searches and reads behind an answer, collapsed by default. */
-  private renderTrail(el: HTMLElement, steps: string[]): void {
-    const details = el.createEl("details", { cls: "cited-trail" });
-    details.createEl("summary", { text: `How Claude searched (${plural(steps.length, "step")})` });
-    const list = details.createEl("ol");
+  /** The searches and reads behind an answer, behind a button at the end
+   *  of the footer. */
+  private renderTrail(el: HTMLElement, footer: HTMLElement, steps: string[]): void {
+    const button = footer.createEl("button", { cls: "cited-action cited-trail-toggle", attr: { type: "button", "aria-expanded": "false" } });
+    setIcon(button.createSpan({ cls: "cited-action-icon cited-chevron", attr: { "aria-hidden": "true" } }), "chevron-right");
+    button.createSpan({ text: plural(steps.length, "search step") });
+    const list = el.createEl("ol", { cls: "cited-trail" });
     for (const step of steps) list.createEl("li", { text: step });
+    list.hide();
+    button.addEventListener("click", () => {
+      const open = button.getAttribute("aria-expanded") !== "true";
+      button.setAttribute("aria-expanded", String(open));
+      button.toggleClass("is-expanded", open);
+      list.toggle(open);
+    });
   }
 
   /** Underlines one claim more strongly for a moment and scrolls to it --
@@ -464,8 +546,8 @@ export class ChatView extends ItemView {
   private pendingTurnEl(question: string, scopePath: string | null, context: QuestionContext | undefined): HTMLElement {
     if (this.pendingEl) return this.pendingEl;
     const el = createDiv({ cls: "cited-turn is-pending" });
-    this.renderTurnMeta(el, scopePath, context);
     el.createDiv({ cls: "cited-turn-question", text: question });
+    this.renderTurnMeta(el, scopePath, context);
     this.liveAnswerEl = el.createDiv({ cls: "cited-turn-answer" });
     this.progressEl = el.createDiv({ cls: "cited-progress" });
     this.pendingEl = el;
@@ -572,14 +654,19 @@ export class ChatView extends ItemView {
     this.contextRow = composer.createDiv({ cls: "cited-context-row" });
     this.renderContextRow();
 
-    const row = composer.createDiv({ cls: "cited-input-row" });
-    this.inputEl = row.createEl("textarea", {
+    const bar = composer.createDiv({ cls: "cited-input-bar" });
+    this.scopeBtn = bar.createEl("button", { cls: "cited-scope", attr: { type: "button", "aria-haspopup": "menu" } });
+    this.scopeBtn.addEventListener("click", (e) => this.openScopeMenu(e));
+    this.renderScope();
+
+    this.inputEl = bar.createEl("textarea", {
       cls: "cited-input",
-      attr: { rows: "2", placeholder: "Ask a question about your notes…", "aria-label": "Question" },
+      attr: { rows: "1", placeholder: "Ask a question about your notes…", "aria-label": "Question" },
     });
     // Reaching for the question box is the signal to get claude ready: it
     // starts while the question is being typed.
     this.inputEl.addEventListener("focus", () => this.schedulePrewarm(0));
+    this.inputEl.addEventListener("input", () => this.fitInput());
     this.inputEl.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
         e.preventDefault();
@@ -589,48 +676,81 @@ export class ChatView extends ItemView {
         this.plugin.conversationStore.stop();
       }
     });
-    this.sendBtn = row.createEl("button", { cls: "cited-send mod-cta", attr: { type: "button" } });
-    this.sendBtn.addEventListener("click", () => {
-      if (this.plugin.conversationStore.isLoading()) this.plugin.conversationStore.stop();
-      else this.submit();
-    });
-
-    const options = composer.createDiv({ cls: "cited-options" });
-    const scope = options.createDiv({ cls: "cited-scope" });
-    setIcon(scope.createSpan({ cls: "cited-scope-icon", attr: { "aria-hidden": "true" } }), "folder");
-    this.scopeInput = scope.createEl("input", {
-      cls: "cited-scope-input",
-      attr: { type: "text", placeholder: "Whole vault", "aria-label": "Search in folder" },
-    });
-    this.scopeInput.addEventListener("input", () => {
-      this.updateScopeClear();
-      this.schedulePrewarm(PREWARM_AFTER_TYPING_MS);
-    });
-    new FolderSuggest(this.app, this.scopeInput);
-    this.scopeClear = iconButton(scope, "x", "Search the whole vault", "cited-scope-clear");
-    this.scopeClear.addEventListener("click", () => this.setScope(""));
-    iconButton(options, "locate", "Search the current note's folder").addEventListener("click", () => {
-      const file = this.app.workspace.getMostRecentLeaf()?.view;
-      const current = file && "file" in file ? (file as { file: TFile | null }).file : this.app.workspace.getActiveFile();
-      if (!current) {
-        new Notice("Cited: open a note first.");
-        return;
-      }
-      this.setScope(current.parent && !current.parent.isRoot() ? current.parent.path : "");
-    });
-    this.updateScopeClear();
 
     // Quick model switch: the same setting as Settings > Model.
-    this.modelSelect = options.createEl("select", { cls: "dropdown cited-model", attr: { "aria-label": "Model" } });
+    this.modelSelect = bar.createEl("select", { cls: "dropdown cited-model", attr: { "aria-label": "Model" } });
     this.modelSelect.addEventListener("change", () => {
       this.plugin.settings.model = this.modelSelect.value;
       void this.plugin.saveSettings();
       this.schedulePrewarm(PREWARM_AFTER_RENDER_MS);
     });
+
+    this.sendBtn = bar.createEl("button", { cls: "cited-send mod-cta", attr: { type: "button" } });
+    this.sendBtn.addEventListener("click", () => {
+      if (this.plugin.conversationStore.isLoading()) this.plugin.conversationStore.stop();
+      else this.submit();
+    });
+
+    this.hintEl = composer.createDiv({ cls: "cited-composer-hint" });
   }
 
-  private updateScopeClear(): void {
-    this.scopeClear.toggle(this.scopeInput.value.trim() !== "");
+  /** Grows the question box with what's typed, up to INPUT_MAX_HEIGHT. */
+  private fitInput(): void {
+    const input = this.inputEl;
+    input.style.height = "";
+    input.style.height = `${Math.min(input.scrollHeight, INPUT_MAX_HEIGHT)}px`;
+  }
+
+  private renderScope(): void {
+    const button = this.scopeBtn;
+    const scope = this.scopePath;
+    button.empty();
+    button.toggleClass("is-scoped", scope !== "");
+    setIcon(button.createSpan({ cls: "cited-scope-icon", attr: { "aria-hidden": "true" } }), "folder");
+    button.createSpan({ cls: "cited-scope-label", text: scope ? (scope.split("/").pop() ?? scope) : "Vault" });
+    setIcon(button.createSpan({ cls: "cited-scope-icon", attr: { "aria-hidden": "true" } }), "chevron-down");
+    const where = scope ? `Searching ${scope}` : "Searching the whole vault";
+    button.setAttribute("aria-label", `${where}. Change folder`);
+    button.setAttribute("title", where);
+  }
+
+  /** Whole vault, the current note's folder, or any folder picked by name. */
+  private openScopeMenu(e: MouseEvent): void {
+    const scope = this.scopePath;
+    const menu = new Menu();
+    menu.addItem((item) => item.setTitle("Whole vault").setIcon("vault").setChecked(scope === "").onClick(() => this.setScope("")));
+    if (scope) {
+      menu.addItem((item) => item.setTitle(scope).setIcon("folder").setChecked(true).onClick(() => this.focusInput()));
+    }
+    const current = this.currentNoteFolder();
+    if (current !== null && current !== scope) {
+      menu.addItem((item) =>
+        item
+          .setTitle(current ? `Current note's folder (${current})` : "Current note's folder (vault root)")
+          .setIcon("locate")
+          .onClick(() => this.setScope(current))
+      );
+    }
+    menu.addSeparator();
+    menu.addItem((item) =>
+      item
+        .setTitle("Choose a folder…")
+        .setIcon("folder-search")
+        .onClick(() => new FolderPicker(this.app, (folder) => this.setScope(folder.path)).open())
+    );
+    // Opened from the keyboard there's no pointer position: anchor to the button.
+    const rect = this.scopeBtn.getBoundingClientRect();
+    if (e.detail === 0) menu.showAtPosition({ x: rect.left, y: rect.top });
+    else menu.showAtMouseEvent(e);
+  }
+
+  /** The folder of the note last worked in ("" at the vault root), or null
+   *  with no note open. */
+  private currentNoteFolder(): string | null {
+    const view = this.app.workspace.getMostRecentLeaf()?.view;
+    const file = view && "file" in view ? (view as { file: TFile | null }).file : this.app.workspace.getActiveFile();
+    if (!file) return null;
+    return file.parent && !file.parent.isRoot() ? file.parent.path : "";
   }
 
   private renderContextRow(): void {
@@ -646,8 +766,9 @@ export class ChatView extends ItemView {
   }
 
   private updateComposer(loading: boolean): void {
-    this.scopeInput.disabled = loading;
+    this.scopeBtn.disabled = loading;
     this.modelSelect.disabled = loading;
+    this.hintEl.setText(loading ? "Esc to stop" : "Enter to ask · Shift+Enter for a new line");
     this.sendBtn.empty();
     this.sendBtn.toggleClass("is-stop", loading);
     this.sendBtn.setAttribute("aria-label", loading ? "Stop (Esc)" : "Ask (Enter)");
@@ -657,7 +778,7 @@ export class ChatView extends ItemView {
     const options = current in MODEL_OPTIONS ? MODEL_OPTIONS : { ...MODEL_OPTIONS, [current]: current };
     this.modelSelect.empty();
     for (const [value, label] of Object.entries(options)) {
-      this.modelSelect.createEl("option", { value, text: label.split(":")[0] ?? label });
+      this.modelSelect.createEl("option", { value, text: value ? (label.split(":")[0] ?? label) : "Default" });
     }
     this.modelSelect.value = current;
   }
@@ -670,14 +791,15 @@ export class ChatView extends ItemView {
     this.restoredRequest = request;
     if (this.inputEl.value.trim()) return;
     this.inputEl.value = request.question;
-    this.scopeInput.value = request.scopePath ?? "";
-    this.updateScopeClear();
+    this.fitInput();
+    this.scopePath = request.scopePath ?? "";
+    this.renderScope();
     this.setContext(request.context ?? null);
   }
 
   /** Asks the plugin to start claude ahead of the next question, for the
-   *  scope currently typed. Debounced: typing a folder name shouldn't start
-   *  a process per keystroke. */
+   *  folder currently picked. Debounced, so a burst of changes starts one
+   *  process. */
   private schedulePrewarm(delayMs: number): void {
     if (this.prewarmTimer !== null) window.clearTimeout(this.prewarmTimer);
     this.prewarmTimer = window.setTimeout(() => {
@@ -687,7 +809,7 @@ export class ChatView extends ItemView {
   }
 
   private normalizedScope(): string | null {
-    return this.scopeInput.value.trim().replace(/^\/+|\/+$/g, "") || null;
+    return this.scopePath || null;
   }
 
   private submit(): void {
@@ -698,6 +820,7 @@ export class ChatView extends ItemView {
     if (this.prewarmTimer !== null) window.clearTimeout(this.prewarmTimer);
     this.prewarmTimer = null;
     this.inputEl.value = "";
+    this.fitInput();
     const context = this.context ?? undefined;
     this.setContext(null);
     void store.askQuestion({ question, scopePath: this.normalizedScope(), context });

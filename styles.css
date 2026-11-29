@@ -25,7 +25,7 @@
 /* Text-like buttons: links, disclosure rows. Scoped under the plugin's own
    containers so they outrank the theme's base button styles. */
 :is(.cited-view, .cited-chat-view, .cited-popover, .cited-history-modal)
-  :is(.cited-file-link, .cited-section-header, .cited-claim-summary, .cited-citation-toggle, .cited-example) {
+  :is(.cited-file-link, .cited-section-header, .cited-claim-summary, .cited-example, .cited-strip-segment) {
   appearance: none;
   background: none;
   border: none;
@@ -64,15 +64,14 @@
   flex: 0 0 auto;
 }
 
-.cited-chevron svg,
-.cited-citation-toggle svg {
+.cited-chevron svg {
   width: var(--icon-xs);
   height: var(--icon-xs);
   transition: transform 120ms ease;
 }
 
 .is-expanded > .cited-chevron svg,
-.cited-citation-toggle.is-expanded svg {
+.is-expanded > .cited-action-icon.cited-chevron svg {
   transform: rotate(90deg);
 }
 
@@ -140,7 +139,8 @@
 
 .cited-chat-view .cited-example:focus-visible,
 :is(.cited-view, .cited-popover) .cited-file-link:focus-visible,
-.cited-view :is(.cited-section-header, .cited-claim-summary, .cited-citation-toggle):focus-visible,
+.cited-view :is(.cited-section-header, .cited-claim-summary):focus-visible,
+.cited-chat-view .cited-strip-segment:focus-visible,
 .cited-marker:focus-visible {
   outline: 2px solid var(--interactive-accent);
   outline-offset: 1px;
@@ -272,7 +272,7 @@
 }
 
 .cited-turn {
-  padding: var(--size-4-3) var(--size-4-4);
+  padding: var(--size-4-4) var(--size-4-4) var(--size-4-3);
   border-bottom: 1px solid var(--background-modifier-border);
 }
 
@@ -280,18 +280,38 @@
   border-bottom: none;
 }
 
-.cited-turn-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--size-2-2);
-  margin-bottom: var(--size-2-3);
-}
-
 .cited-turn-question {
   color: var(--text-normal);
   font-weight: var(--font-semibold);
   font-size: var(--font-ui-medium);
-  margin-bottom: var(--size-2-3);
+  line-height: 1.35;
+  text-wrap: balance;
+}
+
+.cited-turn-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--size-2-2);
+  min-width: 0;
+  margin: var(--size-2-1) 0 var(--size-4-3);
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+}
+
+.cited-turn-meta > span:not(.cited-turn-meta-icon) {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cited-turn-meta-icon {
+  display: inline-flex;
+  flex: 0 0 auto;
+}
+
+.cited-turn-meta-icon svg {
+  width: var(--icon-xs);
+  height: var(--icon-xs);
 }
 
 .cited-turn-answer {
@@ -310,13 +330,18 @@
 
 ::highlight(cited-sourced) {
   text-decoration: underline;
-  text-decoration-color: hsla(var(--interactive-accent-hsl), 0.45);
+  text-decoration-color: hsla(var(--interactive-accent-hsl), 0.3);
   text-decoration-thickness: 1px;
   text-underline-offset: 3px;
 }
 
 ::highlight(cited-focus) {
   background-color: var(--text-highlight-bg);
+}
+
+/* The sentence under the pointer in the coverage strip. */
+::highlight(cited-hover) {
+  background-color: hsla(var(--interactive-accent-hsl), 0.16);
 }
 
 .cited-marker {
@@ -350,70 +375,125 @@
   font-size: var(--font-ui-smaller);
 }
 
-.cited-turn-footer {
-  display: flex;
-  flex-direction: column;
-  gap: var(--size-2-2);
-  margin-top: var(--size-4-3);
-}
-
-/* The verdict: how much of the answer is backed, first thing under it. */
+/* The verdict, above the answer: a line of text and a strip with one
+   segment per sentence, as wide as the sentence is long. */
 .cited-verdict {
+  margin-bottom: var(--size-4-3);
+}
+
+.cited-verdict:empty {
+  display: none;
+}
+
+.cited-verdict-line {
   display: flex;
-  align-items: center;
-  gap: var(--size-4-2);
+  align-items: baseline;
+  gap: var(--size-2-3);
   font-size: var(--font-ui-small);
-}
-
-.cited-meter {
-  flex: 0 0 auto;
-  width: 44px;
-  height: 4px;
-  border-radius: 2px;
-  background: var(--background-modifier-border);
-  overflow: hidden;
-}
-
-.cited-meter-fill {
-  height: 100%;
-  border-radius: 2px;
-  background: var(--interactive-accent);
+  font-variant-numeric: tabular-nums;
 }
 
 .cited-verdict-text {
+  color: var(--text-muted);
+}
+
+.cited-verdict-text strong {
   color: var(--text-normal);
-  font-weight: var(--font-medium);
+  font-weight: var(--font-semibold);
 }
 
-.cited-verdict.is-low .cited-meter-fill {
-  background: var(--color-orange);
-}
-
-.cited-verdict.is-low .cited-verdict-text {
+.cited-verdict.is-low .cited-verdict-text strong,
+.cited-verdict.is-low .cited-verdict-text:not(:has(strong)) {
   color: var(--cited-warning-text);
 }
 
+.cited-verdict-files {
+  color: var(--text-muted);
+}
+
 .cited-chat-view .cited-verdict-toggle {
-  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--size-2-3);
+  height: auto;
+  margin: 0 calc(-1 * var(--size-4-2)) 0 auto;
+  padding: var(--size-2-1) var(--size-4-2);
   background: none;
   border: none;
   box-shadow: none;
-  height: auto;
-  padding: 0;
-  margin-left: auto;
-  color: var(--text-muted);
+  border-radius: var(--radius-s);
+  color: var(--cited-warning-text);
   font-size: var(--font-ui-smaller);
-  text-decoration: underline;
-  text-decoration-color: var(--background-modifier-border-hover);
-  text-underline-offset: 3px;
+  white-space: nowrap;
   cursor: pointer;
 }
 
 .cited-chat-view .cited-verdict-toggle:hover {
-  color: var(--text-normal);
+  background: rgba(var(--color-orange-rgb), 0.1);
 }
 
 .cited-chat-view .cited-verdict-toggle[aria-pressed="true"] {
+  background: rgba(var(--color-orange-rgb), 0.16);
+}
+
+.cited-verdict-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-orange);
+}
+
+.cited-strip {
+  display: flex;
+  gap: 2px;
+  height: 5px;
+  margin-top: var(--size-2-3);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.cited-chat-view .cited-strip-segment {
+  flex: 1 1 0;
+  min-width: 6px;
+  height: 100%;
+  border-radius: 0;
+  background: var(--interactive-accent);
+  transition: opacity 150ms ease;
+}
+
+.cited-chat-view .cited-strip-segment.is-moderate {
+  background: hsla(var(--interactive-accent-hsl), 0.5);
+}
+
+.cited-chat-view .cited-strip-segment.is-weak {
+  background: repeating-linear-gradient(-45deg, var(--interactive-accent) 0 2px, hsla(var(--interactive-accent-hsl), 0.25) 2px 4px);
+}
+
+.cited-chat-view .cited-strip-segment.is-unsourced {
+  background: rgba(var(--color-orange-rgb), 0.55);
+}
+
+.cited-strip:hover .cited-strip-segment,
+.cited-strip.has-active .cited-strip-segment {
+  opacity: 0.4;
+}
+
+.cited-strip .cited-strip-segment:hover,
+.cited-strip .cited-strip-segment.is-active {
+  opacity: 1;
+}
+
+.cited-chat-view .cited-strip-segment:focus-visible {
+  outline-offset: 2px;
+}
+
+.cited-verdict-note {
+  margin-top: var(--size-2-3);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.cited-verdict-note.is-warning {
   color: var(--cited-warning-text);
 }
 
@@ -425,33 +505,20 @@
   background-color: rgba(var(--color-orange-rgb), 0.28);
 }
 
-.cited-turn-details {
+.cited-turn-footer {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: var(--size-2-2) var(--size-4-2);
-}
-
-.cited-turn-breakdown {
-  flex: 1 1 12em;
-  min-width: 0;
-  color: var(--text-muted);
-  font-size: var(--font-ui-smaller);
-}
-
-.cited-turn-actions {
-  display: flex;
-  flex: 0 0 auto;
   gap: var(--size-2-1);
-  margin-left: auto;
+  margin: var(--size-4-3) 0 0 calc(-1 * var(--size-4-2));
 }
 
 .cited-chat-view .cited-action {
   display: inline-flex;
   align-items: center;
-  gap: var(--size-2-2);
+  gap: var(--size-2-3);
   height: auto;
-  padding: var(--size-2-1) var(--size-4-2);
+  padding: var(--size-2-2) var(--size-4-2);
   background: none;
   box-shadow: none;
   border: none;
@@ -466,6 +533,10 @@
   color: var(--text-normal);
 }
 
+.cited-chat-view .cited-trail-toggle {
+  margin-left: auto;
+}
+
 .cited-action-icon {
   display: inline-flex;
 }
@@ -476,23 +547,13 @@
 }
 
 .cited-trail {
-  margin-top: var(--size-2-3);
+  margin: var(--size-2-3) 0 0;
+  padding: var(--size-4-2) var(--size-4-3) var(--size-4-2) var(--size-4-6);
+  background: var(--background-secondary);
+  border-radius: var(--radius-s);
+  color: var(--text-muted);
   font-size: var(--font-ui-smaller);
-  color: var(--text-muted);
-}
-
-.cited-trail summary {
-  cursor: pointer;
-  color: var(--text-faint);
-}
-
-.cited-trail summary:hover {
-  color: var(--text-muted);
-}
-
-.cited-trail ol {
-  margin: var(--size-2-2) 0 0;
-  padding-left: var(--size-4-6);
+  line-height: var(--line-height-normal);
   overflow-wrap: anywhere;
 }
 
@@ -607,7 +668,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--size-2-3);
-  padding: var(--size-4-2) var(--size-4-3) var(--size-4-3);
+  padding: var(--size-4-2) var(--size-4-3) var(--size-4-2);
   border-top: 1px solid var(--background-modifier-border);
 }
 
@@ -621,27 +682,117 @@
   padding-right: 0;
 }
 
-.cited-input-row {
+/* One bar: folder, question, model, send. The question box grows with
+   what's typed. */
+.cited-input-bar {
   display: flex;
   align-items: flex-end;
-  gap: var(--size-4-2);
+  gap: var(--size-2-2);
+  padding: var(--size-2-2);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background: var(--background-modifier-form-field);
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.cited-input-bar:focus-within {
+  border-color: hsla(var(--interactive-accent-hsl), 0.8);
+  box-shadow: 0 0 0 3px hsla(var(--interactive-accent-hsl), 0.15);
 }
 
 .cited-chat-view textarea.cited-input {
   flex: 1 1 auto;
-  min-height: 3.2em;
-  max-height: 40vh;
-  resize: vertical;
+  min-width: 0;
+  height: 28px;
+  max-height: 200px;
+  padding: 4px var(--size-2-2);
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  resize: none;
   font-size: var(--font-ui-small);
-  line-height: var(--line-height-normal);
+  line-height: 20px;
+}
+
+.cited-chat-view textarea.cited-input:focus {
+  box-shadow: none;
+}
+
+.cited-chat-view textarea.cited-input::placeholder {
+  color: var(--text-faint);
+}
+
+.cited-chat-view button.cited-scope {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 40%;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--size-2-2);
+  height: 28px;
+  padding: 0 var(--size-2-3) 0 var(--size-4-2);
+  background: none;
+  box-shadow: none;
+  border: none;
+  border-radius: var(--radius-s);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  cursor: pointer;
+}
+
+.cited-chat-view button.cited-scope:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.cited-chat-view button.cited-scope.is-scoped {
+  background: hsla(var(--interactive-accent-hsl), 0.12);
+  color: var(--cited-accent-text);
+}
+
+.cited-chat-view button.cited-scope.is-scoped:hover {
+  background: hsla(var(--interactive-accent-hsl), 0.2);
+}
+
+.cited-scope-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cited-scope-icon {
+  display: inline-flex;
+  flex: 0 0 auto;
+}
+
+.cited-scope-icon svg {
+  width: var(--icon-xs);
+  height: var(--icon-xs);
+}
+
+.cited-chat-view select.cited-model {
+  flex: 0 0 auto;
+  height: 28px;
+  padding-top: 0;
+  padding-bottom: 0;
+  background-color: transparent;
+  box-shadow: none;
+  border: none;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.cited-chat-view select.cited-model:hover {
+  background-color: var(--background-modifier-hover);
+  color: var(--text-normal);
 }
 
 .cited-chat-view button.cited-send {
   flex: 0 0 auto;
-  width: 32px;
-  height: 32px;
+  width: 28px;
+  height: 28px;
   padding: 0;
-  border-radius: var(--radius-m);
+  border-radius: var(--radius-s);
 }
 
 .cited-chat-view button.cited-send.is-stop {
@@ -650,63 +801,14 @@
 }
 
 .cited-send svg {
-  width: var(--icon-s);
-  height: var(--icon-s);
-}
-
-.cited-options {
-  display: flex;
-  align-items: center;
-  gap: var(--size-2-2);
-}
-
-.cited-scope {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: var(--size-2-2);
-  padding: 0 var(--size-2-2) 0 var(--size-4-2);
-  border: 1px solid var(--background-modifier-border);
-  border-radius: var(--radius-s);
-  background: var(--background-modifier-form-field);
-}
-
-.cited-scope:focus-within {
-  border-color: var(--interactive-accent);
-}
-
-.cited-scope-icon {
-  display: inline-flex;
-  color: var(--text-faint);
-}
-
-.cited-scope-icon svg {
   width: var(--icon-xs);
   height: var(--icon-xs);
 }
 
-.cited-chat-view input.cited-scope-input {
-  flex: 1 1 auto;
-  min-width: 0;
-  border: none;
-  background: transparent;
-  box-shadow: none;
-  padding: var(--size-2-2) 0;
-  height: auto;
+.cited-composer-hint {
+  padding: 0 var(--size-2-2);
+  color: var(--text-faint);
   font-size: var(--font-ui-smaller);
-}
-
-.cited-chat-view input.cited-scope-input:focus {
-  box-shadow: none;
-}
-
-.cited-chat-view select.cited-model {
-  flex: 0 0 auto;
-  font-size: var(--font-ui-smaller);
-  height: auto;
-  padding-top: var(--size-2-2);
-  padding-bottom: var(--size-2-2);
 }
 
 /* ---- Hover card ---- */
@@ -808,25 +910,64 @@
 }
 
 .cited-section-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--size-2-1) var(--size-4-3);
   color: var(--text-muted);
   font-size: var(--font-ui-smaller);
-  margin-top: 1px;
+  font-variant-numeric: tabular-nums;
+  margin-top: var(--size-2-2);
+}
+
+.cited-section-strength {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--size-2-2);
+}
+
+/* Claim strength: three rising bars, filled to how well it's backed. */
+.cited-signal {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 1.5px;
+  height: 10px;
+  flex: 0 0 auto;
+}
+
+.cited-signal > span {
+  width: 3px;
+  border-radius: 1px;
+  background: var(--background-modifier-border-hover);
+}
+
+.cited-signal > span:nth-child(1) { height: 4px; }
+.cited-signal > span:nth-child(2) { height: 7px; }
+.cited-signal > span:nth-child(3) { height: 10px; }
+
+.cited-signal.is-strong > span,
+.cited-signal.is-moderate > span:nth-child(-n + 2) {
+  background: var(--interactive-accent);
+}
+
+.cited-signal.is-weak > span:nth-child(1) {
+  background: var(--color-orange);
 }
 
 .cited-claims {
-  padding: var(--size-2-2) var(--size-4-2) var(--size-4-2);
+  padding: var(--size-2-3) var(--size-4-2) var(--size-4-2);
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
 }
 
 .cited-claim {
   border-radius: var(--radius-m);
-  transition: background-color 300ms ease;
+  transition: background-color 300ms ease, box-shadow 300ms ease;
 }
 
 .cited-claim.is-expanded {
-  background: var(--background-secondary);
+  background: var(--background-primary);
+  box-shadow: 0 0 0 1px var(--background-modifier-border);
 }
 
 .cited-claim.is-flashing {
@@ -838,7 +979,7 @@
   align-items: flex-start;
   gap: var(--size-4-2);
   width: 100%;
-  padding: var(--size-4-2);
+  padding: var(--size-4-2) var(--size-4-2) var(--size-4-2) var(--size-4-2);
   border-radius: var(--radius-m);
 }
 
@@ -846,8 +987,17 @@
   background: var(--background-modifier-hover);
 }
 
+.cited-view .cited-claim.is-expanded > .cited-claim-summary:hover {
+  background: none;
+}
+
 .cited-claim-summary .cited-chevron {
   margin-top: 3px;
+  color: var(--text-faint);
+}
+
+.cited-claim.is-expanded .cited-chevron {
+  color: var(--text-muted);
 }
 
 .cited-claim-number {
@@ -879,69 +1029,70 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--size-2-1) var(--size-4-2);
+  gap: var(--size-2-1) var(--size-2-3);
   color: var(--text-muted);
   font-size: var(--font-ui-smaller);
-  margin-top: var(--size-2-2);
+  margin-top: var(--size-2-3);
+}
+
+.cited-claim-strength {
+  color: var(--text-normal);
+  font-weight: var(--font-medium);
+  margin-left: var(--size-2-1);
+}
+
+.cited-claim-meta.is-weak .cited-claim-strength {
+  color: var(--cited-warning-text);
 }
 
 .cited-claim-body {
   display: flex;
   flex-direction: column;
-  gap: var(--size-2-1);
-  padding: 0 var(--size-4-2) var(--size-4-2) calc(var(--size-4-2) + 1.6em + var(--size-4-2));
+  gap: var(--size-4-3);
+  padding: var(--size-2-1) var(--size-4-3) var(--size-4-3) calc(var(--size-4-2) + 1.6em + var(--size-4-2));
 }
 
 .cited-citation-head {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: var(--size-2-1) var(--size-4-1);
+  gap: var(--size-2-3);
   min-width: 0;
-  padding: var(--size-2-1) var(--size-2-2) var(--size-2-1) 0;
-  border-radius: var(--radius-s);
-  cursor: pointer;
-}
-
-.cited-citation-head:hover {
-  background: var(--background-modifier-hover);
-}
-
-.cited-view .cited-citation-toggle {
-  display: inline-flex;
-  color: var(--text-muted);
-  padding: var(--size-2-1);
-  border-radius: var(--radius-s);
-}
-
-.cited-view .cited-citation-toggle:hover {
-  color: var(--text-normal);
-  background: var(--background-modifier-hover);
+  margin-bottom: var(--size-2-3);
 }
 
 .cited-citation-head .cited-file-link {
   flex: 0 1 auto;
-  max-width: 100%;
+  min-width: 0;
 }
 
-.cited-badges {
-  display: flex;
-  gap: var(--size-2-1);
+.cited-citation-head .cited-file-name {
+  font-weight: var(--font-medium);
+}
+
+.cited-citation-kind {
   flex: 0 0 auto;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  white-space: nowrap;
+}
+
+.cited-citation-head .cited-citation-kind:first-of-type {
+  margin-left: auto;
 }
 
 .cited-view .cited-open {
+  flex: 0 0 auto;
   margin-left: auto;
   opacity: 0;
 }
 
-.cited-citation-head:hover .cited-open,
-.cited-view .cited-open:focus-visible {
-  opacity: 1;
+.cited-citation-kind ~ .cited-open {
+  margin-left: 0;
 }
 
-.cited-citation-body {
-  padding: 0 0 var(--size-4-2) calc(var(--icon-xs) + var(--size-4-2));
+.cited-citation:hover .cited-open,
+.cited-view .cited-open:focus-visible {
+  opacity: 1;
 }
 
 /* ---- History modal ---- */

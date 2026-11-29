@@ -117,6 +117,16 @@ export function weakestKind(citations: Citation[]): CitationKind {
   return KIND_ORDER[weakest]!;
 }
 
+export type ClaimStrength = "strong" | "moderate" | "weak";
+
+/** How well a claim is backed, by its weakest citation: quoted word for
+ *  word, paraphrased from a passage that was found, or resting on a
+ *  passage that couldn't be found at all. */
+export function claimStrength(citations: Citation[]): ClaimStrength {
+  const kind = weakestKind(citations);
+  return kind === "quoted" ? "strong" : kind === "inferred" ? "moderate" : "weak";
+}
+
 export function citationKindLabel(citation: Citation): string {
   return citationKind(citation);
 }

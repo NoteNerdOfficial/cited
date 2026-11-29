@@ -36,12 +36,23 @@ export interface ClaimMarkerHandlers {
   onOpen: (claimId: string, marker: HTMLElement) => void;
 }
 
+/** One counted sentence of the answer, in reading order. */
+export interface AnswerSentence {
+  range: Range;
+  /** Characters, for sizing the sentence's segment in the coverage strip. */
+  length: number;
+  /** The claim the sentence rests on (the first one overlapping it), or
+   *  null when nothing backs it. */
+  claimId: string | null;
+}
+
 export interface DecoratedAnswer {
   /** DOM ranges of the claims found in the answer, for highlighting. */
   ranges: Map<string, Range>;
   /** DOM ranges of the sentences no claim covers. */
   unsourced: Range[];
   coverage: { covered: number; total: number };
+  sentences: AnswerSentence[];
 }
 
 /**
@@ -77,12 +88,20 @@ export function decorateAnswer(
     const range = domRange(span.start, span.end);
     if (range) ranges.set(span.claim.id, range);
   }
+  // Trims the leading space a sentence match starts with.
+  const sentenceRange = (s: { from: number; to: number }) =>
+    domRange(s.from + Math.max(0, rendered.slice(s.from, s.to).search(/\S/)), s.to);
   const unsourced: Range[] = [];
   for (const sentence of sentences.uncovered) {
-    // Trim the leading space a sentence match starts with.
-    const lead = rendered.slice(sentence.from, sentence.to).search(/\S/);
-    const range = domRange(sentence.from + Math.max(0, lead), sentence.to);
+    const range = sentenceRange(sentence);
     if (range) unsourced.push(range);
+  }
+  const ordered: AnswerSentence[] = [];
+  for (const sentence of [...sentences.covered, ...sentences.uncovered].sort((a, b) => a.from - b.from)) {
+    const range = sentenceRange(sentence);
+    if (!range) continue;
+    const span = spans.find((sp) => sp.start < sentence.to && sp.end > sentence.from);
+    ordered.push({ range, length: sentence.to - sentence.from, claimId: span?.claim.id ?? null });
   }
 
   // Latest first; DOM ranges are live, so inserting a marker (which splits
@@ -118,5 +137,5 @@ export function decorateAnswer(
     at.insertNode(marker);
   }
 
-  return { ranges, unsourced, coverage };
+  return { ranges, unsourced, coverage, sentences: ordered };
 }

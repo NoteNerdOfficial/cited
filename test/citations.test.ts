@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseVaultAnswer, STORED_CONTEXT_CHARS } from "../src/claude/parseAnswer";
-import { buildFootnotedMarkdown, citationLine, claimNumbers, findClaimSpans, sentenceCoverage, tallyCitations, weakestKind } from "../src/citations/markers";
+import { buildFootnotedMarkdown, citationLine, claimNumbers, findClaimSpans, sentenceCoverage, tallyCitations, weakestKind, claimStrength } from "../src/citations/markers";
 import { migrateConversation } from "../src/state/ConversationStore";
 import type { Claim, Conversation } from "../src/model";
 
@@ -187,6 +187,17 @@ describe("weakestKind", () => {
     expect(weakestKind([quoted])).toBe("quoted");
     expect(weakestKind([quoted, unlocated])).toBe("unlocated");
     expect(weakestKind([unlocated, { ...unlocated, id: "3", demoted: true }])).toBe("quote not found");
+  });
+
+  it("maps a claim's weakest citation to its strength", () => {
+    const base = { file: "a.md", excerpt: "", sourceText: "", location: null, capturedMtime: null, stale: false };
+    const quoted = { ...base, id: "1", type: "quote" as const, verified: true };
+    const inferred = { ...base, id: "2", type: "inferred" as const, verified: true };
+    const unlocated = { ...base, id: "3", type: "inferred" as const, verified: false };
+    expect(claimStrength([quoted, { ...quoted, id: "4" }])).toBe("strong");
+    expect(claimStrength([quoted, inferred])).toBe("moderate");
+    expect(claimStrength([quoted, unlocated])).toBe("weak");
+    expect(claimStrength([{ ...quoted, demoted: true, verified: false }])).toBe("weak");
   });
 });
 
