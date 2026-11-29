@@ -9,6 +9,8 @@ import type { QueryTimings } from "../model";
 export interface ToolCallRecord {
   toolUseId: string;
   toolName: string;
+  /** For a PDF source: offset in `resultText` where each page starts. */
+  pageStarts?: number[];
   /** Vault-relative path. Always set for Read. Always set for Grep too --
    *  see splitGrepResultByFile: a single vault-wide Grep call returns
    *  matches from many files in one tool_result, so it's split into one
@@ -30,6 +32,8 @@ export interface QueryProgress {
    *  generic fallback if the turn's assistant message had no tool call
    *  (rare -- usually only the final answering turn). */
   label: string;
+  /** Every tool call in this turn, in order (often more than one). */
+  steps: string[];
 }
 
 export interface QueryCallbacks {
@@ -58,6 +62,12 @@ export interface QueryRunResult {
    *  silently dropped and surfaces to the user as a bare "exited with code
    *  1" with nothing else to go on. */
   resultErrorInfo: string | null;
+  /** The failed `result` event's subtype, e.g. "error_max_turns". */
+  resultSubtype: string | null;
+  /** Every tool call, described with vault-relative paths, in order. */
+  steps: string[];
+  /** Claude ran out of search turns and answered from what it had found. */
+  partial?: boolean;
   timings: QueryTimings;
 }
 
@@ -147,30 +157,45 @@ function stripLineNumberPrefixes(text: string): string {
 }
 
 /** A Grep call scoped to the whole vault returns matches from many files in
- *  a single tool_result, formatted one match per line as
- *  "<file>:<lineNumber>:<content>" (confirmed empirically -- see manual
- *  testing notes). Split that blob into per-file text so each file gets its
- *  own pool entry in parseAnswer.ts, instead of the whole multi-file result
- *  being attributed to nothing (or to the wrong single file). Lines that
- *  don't match the pattern -- a "Found N files" header, or bare filenames
- *  when Grep runs in files_with_matches mode -- carry no quotable content
- *  and are dropped, not attributed to any file. */
-export function splitGrepResultByFile(resultText: string): Map<string, string> {
+ *  a single tool_result, one line per match as "<file>:<line>:<content>"
+ *  (or "<file>-<line>-<content>" for a context line). Split that blob into
+ *  per-file text so each file gets its own pool entry in parseAnswer.ts.
+ *  Lines that don't carry file content -- a "Found N files" header, or bare
+ *  filenames in files_with_matches mode -- are dropped.
+ *
+ *  The separators are ambiguous for file names that themselves contain
+ *  "-<digits>-" (daily notes like "2024-01-15.md"), so every split point is
+ *  considered: the first whose file part exists wins (via `fileExists`),
+ *  then the first ":<n>:" split, then the first split of any kind. */
+export function splitGrepResultByFile(resultText: string, fileExists?: (file: string) => boolean): Map<string, string> {
   const linesByFile = new Map<string, string[]>();
   for (const line of resultText.split("\n")) {
-    // "file:12:text" for a match, "file-12-text" for a context line.
-    const match = line.match(/^(.+?)[:-](\d+)[:-](.*)$/);
-    if (!match) continue;
-    const file = match[1]?.replace(/^\.\//, "");
-    const content = match[3];
-    if (file === undefined || content === undefined) continue;
-    const lines = linesByFile.get(file) ?? [];
-    lines.push(content);
-    linesByFile.set(file, lines);
+    const split = splitGrepLine(line, fileExists);
+    if (!split) continue;
+    const lines = linesByFile.get(split.file) ?? [];
+    lines.push(split.content);
+    linesByFile.set(split.file, lines);
   }
   const byFile = new Map<string, string>();
   for (const [file, lines] of linesByFile) byFile.set(file, lines.join("\n"));
   return byFile;
+}
+
+function splitGrepLine(line: string, fileExists?: (file: string) => boolean): { file: string; content: string } | null {
+  const candidates: Array<{ file: string; content: string; isMatchLine: boolean }> = [];
+  const pattern = /([:-])(\d+)([:-])/g;
+  let m: RegExpExecArray | null;
+  while ((m = pattern.exec(line))) {
+    if (m.index === 0) continue;
+    const file = line.slice(0, m.index).replace(/^\.\//, "");
+    if (!file) continue;
+    candidates.push({ file, content: line.slice(m.index + m[0].length), isMatchLine: m[1] === ":" && m[3] === ":" });
+    pattern.lastIndex = m.index + 1;
+  }
+  if (candidates.length === 0) return null;
+  const pick =
+    (fileExists && candidates.find((c) => fileExists(c.file))) ?? candidates.find((c) => c.isMatchLine) ?? candidates[0]!;
+  return { file: pick.file, content: pick.content };
 }
 
 /** Vault-relative path when a Grep `path` input names an existing file
@@ -195,34 +220,28 @@ export function grepLinesWithoutFilename(resultText: string): string {
   return lines.join("\n");
 }
 
-/** Short label for the tool call driving one assistant turn, shown live in
- *  the chat panel while a query is running. Deliberately terse (basename
- *  only for Read, not the full vault-relative path) since this is a
- *  transient status line, not a citation -- the real path shows up later in
- *  the sources panel if it becomes one. */
-function describeToolUse(block: Record<string, unknown>): string {
+/** Short label for one tool call: the live status line uses the file's
+ *  basename (`pathLabel` omitted), the stored search trail its
+ *  vault-relative path. */
+export function describeToolUse(block: Record<string, unknown>, pathLabel: (p: string) => string = (p) => path.basename(p)): string {
   const name = typeof block.name === "string" ? block.name : "unknown";
   const input = (block.input ?? {}) as Record<string, unknown>;
+  const where = typeof input.path === "string" && input.path ? ` in ${pathLabel(input.path)}` : "";
 
-  if (name === "Read" && typeof input.file_path === "string") return `Reading ${path.basename(input.file_path)}`;
-  if (name === "Grep" && typeof input.pattern === "string") return `Searching for "${input.pattern}"`;
-  if (name === "Glob" && typeof input.pattern === "string") return `Listing files matching "${input.pattern}"`;
-  return `Running ${name}`;
+  if (name === "Read" && typeof input.file_path === "string") return `Read ${pathLabel(input.file_path)}`;
+  if (name === "Grep" && typeof input.pattern === "string") return `Searched for "${input.pattern}"${where}`;
+  if (name === "Glob" && typeof input.pattern === "string") return `Listed files matching "${input.pattern}"${where}`;
+  return `Ran ${name}`;
 }
 
-/** Builds the live progress label for one already-parsed assistant event --
- *  separate from parseTranscript's full pass so that one stays a pure,
- *  unit-testable function against a complete captured log, while this is
- *  only ever used for the transient "what's it doing right now" status
- *  line. Caller is responsible for confirming event.type === "assistant"
- *  first (see runVaultQuery's rl.on("line") handler). */
+/** Live progress for one already-parsed assistant event (caller checks
+ *  event.type === "assistant"): every tool call in it, for the live step
+ *  list, plus the turn count against --max-turns. */
 export function describeAssistantEvent(event: Record<string, unknown>, turn: number, maxTurns: number): QueryProgress {
   const message = event.message as { content?: unknown[] } | undefined;
   const blocks = Array.isArray(message?.content) ? (message!.content as Array<Record<string, unknown>>) : [];
-  const toolBlock = blocks.find((b) => b?.type === "tool_use");
-  const label = toolBlock ? describeToolUse(toolBlock) : "Reviewing what it's found…";
-
-  return { turn, maxTurns, label };
+  const steps = blocks.filter((b) => b?.type === "tool_use").map((b) => describeToolUse(b));
+  return { turn, maxTurns, label: steps[steps.length - 1] ?? "Reviewing what it found…", steps };
 }
 
 /**
@@ -241,6 +260,15 @@ export function parseTranscript(
   let rawAnswer = "";
   let sessionId: string | null = null;
   let resultErrorInfo: string | null = null;
+  let resultSubtype: string | null = null;
+  const steps: string[] = [];
+  const exists = (vaultRel: string) => {
+    try {
+      return statSync(path.join(vaultBasePath, vaultRel)).isFile();
+    } catch {
+      return false;
+    }
+  };
   let apiMs: number | null = null;
 
   for (const line of lines) {
@@ -259,6 +287,7 @@ export function parseTranscript(
         if (block?.type !== "tool_use" || typeof block.id !== "string") continue;
         const input = (block.input ?? {}) as Record<string, unknown>;
         const toolName = typeof block.name === "string" ? block.name : "unknown";
+        steps.push(describeToolUse(block, (p) => toVaultRelative(vaultBasePath, cwd, p) || "."));
         // Only Read names a single file up front; Grep's `path` input is
         // usually a directory (or absent, meaning the whole vault), so its
         // per-file attribution instead comes from parsing the result text
@@ -287,7 +316,7 @@ export function parseTranscript(
             if (matchedText) toolCalls.push({ toolUseId: pending.toolUseId, toolName: pending.toolName, file: pending.grepFile, resultText: matchedText });
             continue;
           }
-          for (const [file, matchedText] of splitGrepResultByFile(text)) {
+          for (const [file, matchedText] of splitGrepResultByFile(text, (f) => exists(toVaultRelative(vaultBasePath, cwd, f)))) {
             const vaultRelFile = toVaultRelative(vaultBasePath, cwd, file);
             toolCalls.push({ toolUseId: pending.toolUseId, toolName: pending.toolName, file: vaultRelFile, resultText: matchedText });
           }
@@ -307,6 +336,7 @@ export function parseTranscript(
       if (typeof event.result === "string" && !event.is_error) {
         rawAnswer = event.result;
       } else if (event.subtype === "error_max_turns") {
+        resultSubtype = "error_max_turns";
         // claude doesn't auto-summarize what it found so far when it hits
         // --max-turns -- it just errors out. A friendly, actionable message
         // beats dumping the raw JSON event at the user.
@@ -317,6 +347,7 @@ export function parseTranscript(
         // available diagnostic rather than silently dropping it, since we
         // haven't seen this shape before and don't yet know how to give it
         // a friendlier message.
+        resultSubtype = typeof event.subtype === "string" ? event.subtype : null;
         resultErrorInfo = JSON.stringify(event).slice(0, 2000);
       }
     } else if (event.type === "system" && typeof event.session_id === "string") {
@@ -324,7 +355,7 @@ export function parseTranscript(
     }
   }
 
-  return { rawAnswer, toolCalls, sessionId, resultErrorInfo, apiMs };
+  return { rawAnswer, toolCalls, sessionId, resultErrorInfo, resultSubtype, steps, apiMs };
 }
 
 /** Backs the settings tab's Test button: a minimal, tool-less round trip

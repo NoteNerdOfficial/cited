@@ -14,30 +14,46 @@ This makes Cited a natural fit for **researchers** and anyone working out of a *
 
 ## Features
 
-- **Two panels, one workflow** — a chat panel (ask questions, see answers) and a sources panel (browse citations), stacked together in the right sidebar. Ask a question in one, see it broken down in the other.
-- **Claim-grouped citations, not a flat file list** — the sources panel is organized by *claim* (a specific assertion in the answer), since one claim can be backed by several files at once; a flat per-file list would hide that. Each claim expands to its contributing files, each file expands to the exact highlighted excerpt.
-- **Quote vs. inferred, labeled separately** — a citation is either an exact substring pulled from the file (`quoted`) or a paraphrase Claude is inferring from what it read (`inferred`); the panel badges each one so you know which kind of trust to place in it.
-- **Per-question folder scoping** — a "Search in" field above the chat input (with Obsidian's own folder autocomplete) narrows a single question to one folder and its subfolders instead of the whole vault; leave it blank to search everywhere. This is an execution-level restriction, not just a prompt request: `claude` is spawned with its working directory set to that folder, so Glob/Grep's own default search root is already confined to it — no tokens spent reading files outside scope just to discard their citations afterward. It isn't a hard filesystem sandbox (an explicit absolute path could still escape it), so any citation from outside the folder is also dropped as a backstop, the same way an unverified citation is. Each turn remembers its own scope (shown as a badge in both panels), so you can widen or narrow between questions in the same conversation.
-- **Inline citation markers** — click a highlighted claim in the chat answer to jump to and expand the same claim in the sources panel.
-- **Staleness detection** — if you edit a file after Cited cited it, every citation pointing at that file gets flagged `⚠ source changed` (no attempt to re-locate the text — just an honest "this may be out of date" flag).
-- **Export to note** — turn any answer into a real Obsidian note: the answer body with each claim followed by a proper `[^1]`-style footnote and a trailing "Sources" section with `[[wikilinks]]` to the cited files.
-- **Conversation history** — start a new conversation any time; past ones are archived (up to 50, oldest dropped first past that) and reopenable from a history picker, resuming with the same underlying Claude session so follow-ups still have context. Individual conversations can be deleted one at a time from that picker, or all at once from Settings — both require confirmation, since neither has an undo path.
-- **Configurable search depth** — a settings slider bounds how many agentic search/read round trips (`claude`'s own `--max-turns`) one question is allowed, trading thoroughness on a large vault against latency/cost.
-- **Optional Claude Code auth token** — if questions hang or fail with a login error (some machines can't read Claude Code's normal Keychain login from a process Obsidian starts), run `claude setup-token` in a terminal and paste the token into Settings → Connection. A **Test** button checks the connection in place.
-- **Likely notes pre-loaded** — before Claude starts, Cited ranks your notes against the question (names, headings, tags and text, from Obsidian's own index) and hands the best few to Claude, whole or as their most relevant passages. Claude can often answer straight away without a single search, and still searches when they don't cover the question. Citations from them are checked against exactly the text Claude was given. On by default (Settings → Pre-load likely notes).
-- **Model and thinking effort** — choose Haiku, Sonnet (default) or Opus in Settings or straight from the chat panel, and how long the model thinks before answering (Settings → Thinking effort).
-- **Claude kept ready** — Claude is started in the background as soon as you click into the question box (so it starts while you type) and kept running between questions, so a question skips its few seconds of start-up and a follow-up continues the same session in memory. Shut down after 5 idle minutes; can be turned off (Settings → Keep Claude ready).
-- **Answers stream in** — your question shows up straight away, and the answer fills in below it as Claude writes it; the claim markers and sources attach once the citations block at the end arrives.
-- **Response timing** — turn on Settings → Show response timing to see under each answer where the time went (start-up, searching and number of turns, writing, sources, model). Every query's timings are also logged to the developer console.
-- **Live search progress** — while a question is running, a progress bar and status line ("Turn 3 of 8 — Reading note.md") update in real time as the `stream-json` transcript streams in, instead of a static "searching…" message with no sense of how long it'll take or whether it's stuck.
+- **Two panels, one workflow**: a chat panel (ask questions, read answers) and a sources panel (browse citations), stacked in the right sidebar. Both follow your Obsidian theme, light or dark, with your accent colour and fonts.
+- **Claim-grouped citations, not a flat file list**: the sources panel is organized by *claim* (a specific assertion in the answer), since one claim can be backed by several files at once. Each claim expands to its contributing files, each file to the cited passage, highlighted in context.
+- **Numbered claims everywhere**: each sourced claim gets a number, shown as a marker after it in the answer, next to it in the sources panel, and as its footnote number on export.
+- **Hover to check a claim**: hovering (or focusing) a marker shows its sources and their passages in a card, without leaving the answer. Clicking a marker opens the claim in the sources panel; expanding a claim in the sources panel highlights it in the answer.
+- **See what's backed at a glance**: sourced text is underlined in the answer, and a line under each answer sums it up: "6 of 9 sentences sourced · 12 quoted · 3 inferred · 1 quote not found · 6 files".
+- **Three kinds of citation, labelled honestly**:
+  - `quoted`: the passage is in what Claude read, word for word (differences in whitespace or quote style are tolerated).
+  - `inferred`: a paraphrase or synthesis of the passage Claude read.
+  - `quote not found`: Claude called it a quote, but it isn't in what Claude read. Check these before relying on them.
+- **Open at the passage**: clicking a source opens the note with the cited passage selected (or scrolled to, in reading view), and a PDF at the cited page. Cmd/Ctrl-click or the arrow button opens it in a new tab.
+- **Per-question folder scoping**: the folder field under the question box (with folder autocomplete) narrows one question to a folder and its subfolders; the target button picks the current note's folder. `claude` is spawned with its working directory set to that folder, so Glob/Grep only search there, and any citation from outside the folder is dropped as a backstop. Each turn remembers its scope.
+- **Ask about a note or a selection**: "Ask about the current note", "Ask about the selection", or the file and editor context menus ("Ask Cited about this note / this folder / the selection") point the next question at that note or passage. It's handed to Claude up front and shown as a chip above the question box.
+- **Source changes tracked**: if a cited file is edited after it was cited, its citations are flagged `changed`; if it's deleted, `deleted`; if it's moved or renamed, the citations follow it. Edits made while Obsidian was closed, or while a conversation was archived, are caught when the conversation is shown again.
+- **Export, copy or insert**: each answer can be exported to a new note (frontmatter with question, date, scope, model and sources; footnotes after each claim; a Sources section linking to the heading that holds each passage), copied to the clipboard in the same form, or inserted at the cursor of the note you were last editing.
+- **How Claude searched**: each answer keeps a collapsible list of what Claude did to find it ("Pre-loaded …", "Searched for …", "Read …"), and the same steps show live while it works.
+- **Stop and retry**: Stop (the button, Esc in the question box, or the command) ends a question. A stopped or failed question goes back into the box with its folder and context, and a failed one gets a "Try again" button.
+- **Out of search turns? Still an answer**: when Claude hits the search-turn limit, it's asked to answer from what it found so far, and the answer is marked as partial instead of failing.
+- **PDFs**: Claude can read PDFs in the vault; their citations are checked against the PDF's text (extracted with the pdf.js Obsidian ships) and open at the cited page.
+- **Excluded files respected**: files matched by Settings > Files and links > Excluded files are never pre-loaded or cited, and Claude is asked not to search them.
+- **Conversation history**: start a new conversation any time; past ones are archived (up to 50) and can be reopened from the history list, resuming the same Claude session so follow-ups keep their context. The list searches questions and answers. Conversations can be deleted one at a time, or all at once from Settings, both with confirmation.
+- **Likely notes pre-loaded**: before Claude starts, Cited ranks your notes against the question (names, headings, tags and text, from Obsidian's own index) and hands the best few to Claude, whole or as their most relevant passages. Citations from them are checked against exactly the text Claude was given. On by default (Settings > Pre-load likely notes).
+- **Model and thinking effort**: choose Haiku, Sonnet (default) or Opus in Settings or from the chat panel, and how long the model thinks (Settings > Thinking effort).
+- **Claude kept ready**: Claude is started in the background when you click into the question box and kept running between questions, so a question skips its few seconds of start-up. Shut down after 5 idle minutes; can be turned off (Settings > Keep Claude ready).
+- **Answers stream in**: your question shows straight away, and the answer fills in below it as Claude writes it; markers and sources attach once the citations block at the end arrives.
+- **Response timing**: Settings > Show response timing shows under each answer where the time went. Every query's timings are also logged to the developer console.
+- **Optional Claude Code auth token**: if questions hang or fail with a login error (some machines can't read Claude Code's normal Keychain login from a process Obsidian starts), run `claude setup-token` in a terminal and paste the token into Settings > Connection. A **Test** button checks the connection in place.
 
 ## Commands
 
 | Command | Default hotkey |
 | --- | --- |
 | Ask about your vault | — |
+| Ask about the current note | — |
+| Ask about the selection | — |
+| Start a new conversation | — |
+| Open conversation history | — |
+| Stop the current question | — |
+| Export the last answer to a note | — |
 
-The ribbon icon ("Open Cited") does the same thing: it opens whichever panels are closed, brings both forward and puts the cursor in the question box. Cited never opens by itself when Obsidian starts; panels you leave open are restored by Obsidian as usual.
+The ribbon icon ("Open Cited") does the same as "Ask about your vault": it opens whichever panels are closed, brings both forward and puts the cursor in the question box. Cited never opens by itself when Obsidian starts; panels you leave open are restored by Obsidian as usual.
 
 ## How it works
 
@@ -45,8 +61,11 @@ Questions go to a long-running `claude -p --input-format stream-json --output-fo
 
 That transcript is parsed into a list of exactly which files were opened via `Read`/`Grep` and what text came back (`src/claude/queryVault.ts`). Claude replies answer-first: the prose answer (streamed into the chat panel as it's written), then a `===CITATIONS===` line and a JSON block of claims with per-claim citations. Those citations are then cross-validated against that transcript (`src/claude/parseAnswer.ts`), one citation at a time:
 
-- **File never actually opened** → the citation is dropped entirely. Claiming a source that was never `Read` or `Grep`-matched is structurally impossible to get past this check, since the check has nothing to do with what Claude *says* it looked at.
-- **File was opened, but the claimed excerpt isn't a verbatim substring of what came back** → the citation is kept but demoted to `inferred` with no highlight location, rather than shown as a trustworthy `quoted` match.
+- **File never actually opened** → the citation is dropped entirely. Claiming a source that was never `Read` or `Grep`-matched can't get past this check, since the check has nothing to do with what Claude *says* it looked at. A claim whose every citation is dropped is counted under the answer ("2 claims dropped").
+- **File was opened, and the excerpt is in what came back** (exactly, or differing only in whitespace, quote or dash style) → kept with its highlight location.
+- **File was opened, but the excerpt isn't in what came back** → kept without a location; if Claude called it a quote, it's labelled `quote not found` rather than passed off as a paraphrase.
+
+Only a window of a few hundred characters around each passage is stored with the conversation, not the whole note.
 
 This guards *citations*, not the answer's prose as a whole — a sentence with no claim/citation attached at all can still appear in the answer text; it just won't be backed by anything in the sources panel, which is itself the signal that it's ungrounded.
 
@@ -56,11 +75,13 @@ Nothing under `.obsidian` (settings and plugin data, including Cited's own histo
 
 Read-only by design: `--allowedTools` is scoped to `Read,Grep,Glob` and `Bash` is explicitly denied on top of that (belt-and-suspenders — an allowlist alone was observed letting a `Bash` call through in one edge case during manual testing). Cited never writes to your vault except when you explicitly click "Export to note".
 
+A question that runs out of search turns (`error_max_turns`) is followed up in the same process with a request to answer from what it already found; the tool calls from both rounds are the evidence for its citations.
+
 ## Requirements
 
 - Desktop only (needs direct filesystem access via Obsidian's `FileSystemAdapter`).
 - The [`claude` CLI](https://claude.com/product/claude-code) installed and logged in. Auto-detected via a login-shell `PATH` lookup (same approach as Terminus), since Obsidian launched from Finder/Dock often inherits a minimal `PATH`.
-- v1 scope is text/markdown files only — no PDFs, images, or canvases.
+- Markdown notes and PDFs; images and canvases aren't read.
 
 ## Development
 
@@ -68,6 +89,7 @@ Read-only by design: `--allowedTools` is scoped to `Read,Grep,Glob` and `Bash` i
 npm install
 npm run dev    # unminified build with inline sourcemaps
 npm run build  # typecheck + minified production build
+npm test       # unit tests (vitest) for the parsing, matching and ranking code
 ```
 
 The build bundles `src/main.ts` into `main.js` with esbuild; `styles.css` is a plain hand-written stylesheet (not generated). Copy (or symlink) the plugin folder into `<vault>/.obsidian/plugins/cited/` and enable it in **Settings → Community plugins**.
@@ -76,21 +98,32 @@ The build bundles `src/main.ts` into `main.js` with esbuild; `styles.css` is a p
 
 | Path | Role |
 | --- | --- |
-| `src/main.ts` | Plugin entry: lifecycle, commands, panel layout, settings persistence |
-| `src/settings.ts` | Settings tab (max search turns, export folder, open-on-launch, auth token + Test, clear history) + settings type/defaults |
-| `src/views/ChatView.ts` | Chat panel: ask questions, render answers, inline citation markers |
+| `src/main.ts` | Plugin entry: lifecycle, commands, context menus, panel layout, running a question (pre-loading, excluded files, PDFs) |
+| `src/settings.ts` | Settings tab and settings type/defaults |
+| `src/model.ts` | Core types: `Citation`, `Claim`, `CitedAnswer`, `Conversation`, `QuestionContext` |
+| `src/views/ChatView.ts` | Chat panel: questions, streamed answers, markers, coverage line, search trail, composer |
 | `src/views/CitedView.ts` | Sources panel: claim-grouped, expandable citation list |
-| `src/state/ConversationStore.ts` | Live/archived conversation state, persistence, staleness flagging |
+| `src/state/ConversationStore.ts` | Live/archived conversations, persistence and migration, stop/retry, source change tracking |
 | `src/claude/claudeBin.ts` | Resolves the `claude` binary (login-shell `PATH` lookup + fallbacks) |
-| `src/claude/queryVault.ts` | Spawns `claude -p`, parses the `stream-json` tool-call transcript |
-| `src/claude/parseAnswer.ts` | Parses Claude's structured answer, cross-validates citations against the transcript |
-| `src/citations/markers.ts` | Locates claim spans in answer text; builds inline DOM markers and footnoted-markdown export |
-| `src/ui/FolderSuggest.ts` | Folder autocomplete for the chat panel's per-question scope field |
-| `src/export/exportToNote.ts` | Turns one turn into a new note with footnotes + a Sources section |
-| `src/modals/ConversationHistoryModal.ts` | Archived-conversation picker, with per-row delete |
-| `src/modals/ConfirmModal.ts` | Generic yes/no confirmation, used ahead of history deletion |
-| `src/util/stripMarkdown.ts` | Plain-text rendering of claim text in the sources panel |
-| `src/model.ts` | Core types: `Citation`, `Claim`, `CitedAnswer`, `Conversation` |
+| `src/claude/claudeProcess.ts` | Long-running `claude` process, the ready-process pool, stop, out-of-turns recovery |
+| `src/claude/queryVault.ts` | Parses the `stream-json` tool-call transcript; connection test |
+| `src/claude/parseAnswer.ts` | The question prompt; parses Claude's answer and checks citations against the transcript |
+| `src/claude/streamText.ts` | Follows the streamed answer text |
+| `src/retrieval/rank.ts` | Ranks notes against a question for pre-loading |
+| `src/citations/markers.ts` | Locating claims in the answer, claim numbers, coverage, footnoted markdown (pure) |
+| `src/citations/decorate.ts` | Adds numbered markers to the rendered answer and returns the claims' DOM ranges |
+| `src/citations/openCitation.ts` | Opens a citation at its passage (or PDF page) |
+| `src/citations/pdfText.ts` | PDF text extraction with Obsidian's bundled pdf.js |
+| `src/export/exportToNote.ts` | Export to a new note, copy with sources, insert at cursor |
+| `src/ui/ClaimPopover.ts` | Hover card for a claim marker |
+| `src/ui/excerpt.ts` | Excerpt, badge and icon-button rendering shared by the panels |
+| `src/ui/FolderSuggest.ts` | Folder autocomplete for the scope field |
+| `src/modals/ConversationHistoryModal.ts` | Past conversations: search, reopen, delete |
+| `src/modals/ConfirmModal.ts` | Yes/no confirmation ahead of deletions |
+| `src/util/textMatch.ts` | Whitespace- and quote-tolerant text matching |
+| `src/util/excluded.ts` | Obsidian's "Excluded files" matching |
+| `src/util/stripMarkdown.ts` | Plain text from markdown, for display and matching |
+| `test/` | Unit tests |
 
 ## License
 

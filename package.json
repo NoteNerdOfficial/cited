@@ -5,9 +5,16 @@
   "main": "main.js",
   "scripts": {
     "dev": "node esbuild.config.mjs",
-    "build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production"
+    "build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production",
+    "test": "vitest run"
   },
-  "keywords": ["research", "researcher", "citations", "obsidian", "claude"],
+  "keywords": [
+    "research",
+    "researcher",
+    "citations",
+    "obsidian",
+    "claude"
+  ],
   "author": "NoteNerd",
   "license": "MIT",
   "dependencies": {
@@ -17,6 +24,7 @@
   "devDependencies": {
     "esbuild": "^0.17.19",
     "tslib": "2.4.0",
-    "typescript": "^5.7.2"
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.9"
   }
 }

@@ -1,7 +1,19 @@
-import { Citation, CitationType, CitedAnswer, Claim } from "../model";
+import { Citation, CitationType, CitedAnswer, Claim, QuestionContext } from "../model";
 import { ToolCallRecord } from "./queryVault";
 import { CITATIONS_DELIMITER } from "./streamText";
 import type { PrefetchedNote } from "../retrieval/rank";
+import { looseIndexOf } from "../util/textMatch";
+
+/** How much source text is kept on each side of a located excerpt: enough
+ *  for the panel's context window, without storing whole notes in history. */
+export const STORED_CONTEXT_CHARS = 300;
+
+export interface PromptOptions {
+  /** The note or selection the question is explicitly about. */
+  context?: QuestionContext;
+  /** Obsidian's "Excluded files" entries (Settings > Files and links). */
+  excluded?: string[];
+}
 
 /** The notes Cited found itself before starting Claude (see
  *  retrieval/rank.ts), inlined so Claude can often answer without a single
@@ -14,7 +26,25 @@ function prefetchedNotesSection(notes: PrefetchedNote[]): string {
   return `\n\nThese notes look most relevant and are already loaded for you below (paths are vault-relative; long notes show only their most relevant passages, separated by […]). They were picked by keyword match, so they may be off-topic or incomplete. If they fully answer the question, answer straight away without using any tools. If they don't, search the vault with Read/Grep/Glob as usual for what's missing -- for example the rest of a note shown in part, or notes that use different words for the same thing.\n\n${blocks}`;
 }
 
-export function buildVaultQuestionPrompt(question: string, scopePath: string | null, notes: PrefetchedNote[] = []): string {
+function contextInstruction(context: QuestionContext | undefined): string {
+  if (!context) return "";
+  if (context.kind === "note") {
+    return `\n\nThe user is asking about the note "${context.path}" in particular; it's the first note loaded below. Answer about that note first, and bring in other notes only where they add to it.`;
+  }
+  return `\n\nThe user is asking about a passage they selected in "${context.path}"; it's loaded below as that note's excerpt. Answer about that passage first, and bring in other notes only where they add to it.`;
+}
+
+function excludedInstruction(excluded: string[] | undefined): string {
+  if (!excluded || excluded.length === 0) return "";
+  return `\n\nThe user has excluded these paths from search; don't read or cite anything in them: ${excluded.map((e) => `"${e}"`).join(", ")}.`;
+}
+
+export function buildVaultQuestionPrompt(
+  question: string,
+  scopePath: string | null,
+  notes: PrefetchedNote[] = [],
+  options: PromptOptions = {}
+): string {
   // Real scoping is enforced by spawning claude with its cwd set to
   // scopePath (see queryVault.ts's runVaultQuery) -- Glob/Grep with no path
   // argument already only search there, so this is just orientation for
@@ -25,7 +55,7 @@ export function buildVaultQuestionPrompt(question: string, scopePath: string | n
     ? `\n\nYour search is already restricted to the "${scopePath}" folder -- that's your current working directory, so Glob/Grep with no path argument only look inside it. Don't pass an absolute path or ".." to search outside it.`
     : "";
 
-  return `You are answering a question about the user's Obsidian vault (the current working directory). Use the Read, Grep, and Glob tools to search the vault and find the actual notes that answer the question -- don't answer from general knowledge alone if the vault has relevant notes. Never search or cite anything inside the .obsidian folder: it holds app settings and plugin data, not the user's notes.${scopeInstruction}${prefetchedNotesSection(notes)}
+  return `You are answering a question about the user's Obsidian vault (the current working directory). Use the Read, Grep, and Glob tools to search the vault and find the actual notes that answer the question -- don't answer from general knowledge alone if the vault has relevant notes. PDFs in the vault can be read with Read too. Never search or cite anything inside the .obsidian folder: it holds app settings and plugin data, not the user's notes.${scopeInstruction}${excludedInstruction(options.excluded)}${contextInstruction(options.context)}${prefetchedNotesSection(notes)}
 
 Question: ${question}
 
@@ -113,22 +143,35 @@ function isWithinScope(file: string, scopePath: string): boolean {
   return file === normalizedScope || file.startsWith(`${normalizedScope}/`);
 }
 
+interface PoolEntry {
+  text: string;
+  pageStarts?: number[];
+}
+
+/** 1-based page containing `offset`, given each page's start offset. */
+function pageAt(pageStarts: number[], offset: number): number {
+  let page = 0;
+  while (page < pageStarts.length && pageStarts[page]! <= offset) page++;
+  return Math.max(1, page);
+}
+
 /**
  * Turns Claude's raw final message plus the captured tool-call transcript
  * into a CitedAnswer, validating every claimed citation against what was
- * actually read/grepped. Two outcomes for a claimed citation:
+ * actually read/grepped. Outcomes for a claimed citation:
  *  - the file itself was never opened -> dropped entirely (hallucinated
  *    source access, not just a paraphrase issue)
- *  - the file was opened but the excerpt isn't a verbatim substring of what
- *    was returned -> kept, but demoted to type "inferred" with no
- *    highlight location, since we can't point at an exact span that isn't
- *    actually there.
+ *  - the excerpt is found in what was read (exactly, or differing only in
+ *    whitespace/quote style) -> kept with its highlight location
+ *  - it isn't -> kept without a location; a claimed "quote" is flagged
+ *    `demoted` ("quote not found") rather than passed off as a paraphrase.
  *
- * `scopePath`, if set, is enforced here too, not just as a prompt
- * instruction: tool calls against files outside it are dropped from the
- * citation pool before matching, the same way an unopened file is dropped
- * above -- so a citation can't sneak through even if Claude's search
- * wandered outside the requested folder.
+ * `scopePath`, if set, is enforced here too: tool calls against files
+ * outside it are dropped from the citation pool before matching, so a
+ * citation can't sneak through even if Claude's search wandered outside.
+ *
+ * Ids are prefixed with `turnId` so they're unique across every turn and
+ * conversation (the panels key their expand/focus state by them).
  */
 export function parseVaultAnswer(
   question: string,
@@ -150,59 +193,76 @@ export function parseVaultAnswer(
     };
   }
 
-  const poolByFile = new Map<string, string>();
+  const poolByFile = new Map<string, PoolEntry>();
   for (const call of toolCalls) {
     if (!call.file) continue;
     if (scopePath && !isWithinScope(call.file, scopePath)) continue;
     const existing = poolByFile.get(call.file);
-    poolByFile.set(call.file, existing ? `${existing}\n${call.resultText}` : call.resultText);
-  }
-
-  // Claude is told the scope folder *is* its cwd (see buildVaultQuestionPrompt's
-  // scopeInstruction), so it's just as likely to cite files relative to that
-  // cwd as relative to the vault root the prompt actually asks for -- e.g.
-  // "note.md" instead of "Projects/Work/note.md". Rather than relying on
-  // prompt-following alone to get this right, alias every vault-relative
-  // entry above under its scope-relative form too, so a citation matches
-  // regardless of which one Claude reports.
-  if (scopePath) {
-    const prefix = `${scopePath.replace(/\/+$/, "")}/`;
-    for (const [file, text] of [...poolByFile]) {
-      if (!file.startsWith(prefix)) continue;
-      const scopeRelative = file.slice(prefix.length);
-      if (scopeRelative && !poolByFile.has(scopeRelative)) poolByFile.set(scopeRelative, text);
+    if (!existing) {
+      poolByFile.set(call.file, { text: call.resultText, pageStarts: call.pageStarts });
+    } else if (!existing.pageStarts) {
+      existing.text = `${existing.text}\n${call.resultText}`;
     }
   }
+
+  // Claude is told the scope folder *is* its cwd, so it's as likely to cite
+  // files relative to that cwd as relative to the vault root -- e.g.
+  // "note.md" instead of "Projects/Work/note.md". Alias every entry under
+  // its scope-relative form too, so a citation matches either way.
+  if (scopePath) {
+    const prefix = `${scopePath.replace(/\/+$/, "")}/`;
+    for (const [file, entry] of [...poolByFile]) {
+      if (!file.startsWith(prefix)) continue;
+      const scopeRelative = file.slice(prefix.length);
+      if (scopeRelative && !poolByFile.has(scopeRelative)) poolByFile.set(scopeRelative, entry);
+    }
+  }
+  const canonicalPath = (file: string): string => {
+    if (!scopePath) return file;
+    const prefix = `${scopePath.replace(/\/+$/, "")}/`;
+    return file.startsWith(prefix) || !poolByFile.has(`${prefix}${file}`) ? file : `${prefix}${file}`;
+  };
 
   const rawClaims = Array.isArray(parsed.claims) ? (parsed.claims as RawClaim[]) : [];
   const claims: Claim[] = [];
   let claimCounter = 0;
   let citationCounter = 0;
+  let droppedClaims = 0;
 
   for (const rawClaim of rawClaims) {
-    if (typeof rawClaim.text !== "string") continue;
+    if (typeof rawClaim.text !== "string" || !rawClaim.text.trim()) continue;
     const rawCitations = Array.isArray(rawClaim.citations) ? (rawClaim.citations as RawCitation[]) : [];
     const citations: Citation[] = [];
 
     for (const rawCitation of rawCitations) {
       if (typeof rawCitation.file !== "string" || typeof rawCitation.excerpt !== "string") continue;
-      const sourceText = poolByFile.get(rawCitation.file);
-      if (sourceText === undefined) continue;
+      const entry = poolByFile.get(rawCitation.file);
+      if (entry === undefined) continue;
 
       const excerpt = rawCitation.excerpt.trim();
       if (!excerpt) continue;
-      const matchIndex = sourceText.indexOf(excerpt);
-      const verified = matchIndex !== -1;
+      const match = looseIndexOf(entry.text, excerpt);
       const requestedType: CitationType = rawCitation.type === "inferred" ? "inferred" : "quote";
 
+      let sourceText = "";
+      let location: Citation["location"] = null;
+      if (match) {
+        const start = Math.max(0, match.from - STORED_CONTEXT_CHARS);
+        const end = Math.min(entry.text.length, match.to + STORED_CONTEXT_CHARS);
+        sourceText = entry.text.slice(start, end);
+        location = { from: match.from - start, to: match.to - start };
+      }
+
       citations.push({
-        id: `c${++citationCounter}`,
-        file: rawCitation.file,
-        type: verified ? requestedType : "inferred",
+        id: `${turnId}-c${++citationCounter}`,
+        file: canonicalPath(rawCitation.file),
+        type: match ? requestedType : "inferred",
         excerpt,
         sourceText,
-        location: verified ? { from: matchIndex, to: matchIndex + excerpt.length } : null,
-        verified,
+        location,
+        verified: match !== null,
+        demoted: !match && requestedType === "quote",
+        ...(match && entry.pageStarts ? { page: pageAt(entry.pageStarts, match.from) } : {}),
         // Stamped in by ConversationStore right after this CitedAnswer is
         // built, using the Obsidian vault API -- this module has no
         // Obsidian dependency and stays that way.
@@ -211,8 +271,11 @@ export function parseVaultAnswer(
       });
     }
 
-    if (citations.length === 0) continue;
-    claims.push({ id: `claim${++claimCounter}`, text: rawClaim.text, citations });
+    if (citations.length === 0) {
+      droppedClaims++;
+      continue;
+    }
+    claims.push({ id: `${turnId}-claim${++claimCounter}`, text: rawClaim.text, citations });
   }
 
   return {
@@ -222,5 +285,6 @@ export function parseVaultAnswer(
     claims,
     createdAt: Date.now(),
     scopePath,
+    droppedClaims,
   };
 }

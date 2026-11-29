@@ -24,12 +24,12 @@ export class ConfirmModal extends Modal {
 
   onOpen(): void {
     const { contentEl } = this;
-    contentEl.createEl("h3", { text: this.title });
+    this.setTitle(this.title);
     contentEl.createEl("p", { text: this.message });
 
     const buttonRow = contentEl.createDiv({ cls: "cited-confirm-modal-actions" });
     buttonRow.createEl("button", { text: "Cancel" }).addEventListener("click", () => this.resolve(false));
-    buttonRow.createEl("button", { text: this.confirmText, cls: "mod-cta" }).addEventListener("click", () =>
+    buttonRow.createEl("button", { text: this.confirmText, cls: "mod-warning" }).addEventListener("click", () =>
       this.resolve(true)
     );
   }

@@ -76,33 +76,7 @@ export class CitedSettingTab extends PluginSettingTab {
     const { containerEl } = this;
     containerEl.empty();
 
-    new Setting(containerEl)
-      .setName("Max search turns per question")
-      .setDesc(
-        `How many agentic search/read round trips (claude's own --max-turns) a single question is allowed before it has to answer with whatever it's found so far (${MIN_MAX_TURNS}-${MAX_MAX_TURNS}). Higher allows more thorough searches of a large vault at the cost of slower, more expensive queries.`
-      )
-      .addSlider((slider) =>
-        slider
-          .setLimits(MIN_MAX_TURNS, MAX_MAX_TURNS, 1)
-          .setValue(this.plugin.settings.maxTurns)
-          .onChange(async (value) => {
-            this.plugin.settings.maxTurns = value;
-            await this.plugin.saveSettings();
-          })
-      );
-
-    new Setting(containerEl)
-      .setName("Citations export folder")
-      .setDesc('Vault folder "Export to note" saves into (created automatically if it doesn\'t exist yet). Leave blank for the vault root.')
-      .addText((text) =>
-        text
-          .setPlaceholder("e.g. Citations")
-          .setValue(this.plugin.settings.citationsFolder)
-          .onChange(async (value) => {
-            this.plugin.settings.citationsFolder = value.trim();
-            await this.plugin.saveSettings();
-          })
-      );
+    new Setting(containerEl).setName("Answering").setHeading();
 
     new Setting(containerEl)
       .setName("Model")
@@ -134,9 +108,27 @@ export class CitedSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
+      .setName("Max search turns")
+      .setDesc(
+        `How many search-and-read rounds one question may take (${MIN_MAX_TURNS}-${MAX_MAX_TURNS}). If Claude runs out, it answers from what it found so far and the answer is marked as partial. Higher searches a large vault more thoroughly, but is slower and costs more.`
+      )
+      .addSlider((slider) =>
+        slider
+          .setLimits(MIN_MAX_TURNS, MAX_MAX_TURNS, 1)
+          .setValue(this.plugin.settings.maxTurns)
+          .setDynamicTooltip()
+          .onChange(async (value) => {
+            this.plugin.settings.maxTurns = value;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl).setName("Speed").setHeading();
+
+    new Setting(containerEl)
       .setName("Pre-load likely notes")
       .setDesc(
-        "Before Claude starts, Cited finds the notes that best match your question and hands them over, so Claude can often answer without searching at all. Claude still searches when they don't cover the question."
+        "Before Claude starts, Cited finds the notes that best match your question and hands them over, so Claude can often answer without searching at all. Claude still searches when they don't cover the question. Files excluded in Settings > Files and links are never pre-loaded or cited."
       )
       .addToggle((toggle) =>
         toggle.setValue(this.plugin.settings.preloadNotes).onChange(async (value) => {
@@ -169,6 +161,21 @@ export class CitedSettingTab extends PluginSettingTab {
         })
       );
 
+    new Setting(containerEl).setName("Export").setHeading();
+
+    new Setting(containerEl)
+      .setName("Export folder")
+      .setDesc('Where "Export to a new note" saves (created if it doesn\'t exist yet). Leave blank for the vault root.')
+      .addText((text) =>
+        text
+          .setPlaceholder("e.g. Citations")
+          .setValue(this.plugin.settings.citationsFolder)
+          .onChange(async (value) => {
+            this.plugin.settings.citationsFolder = value.trim();
+            await this.plugin.saveSettings();
+          })
+      );
+
     new Setting(containerEl).setName("Connection").setHeading();
     this.displayClaudeAuthTokenSetting(containerEl);
 
@@ -177,7 +184,7 @@ export class CitedSettingTab extends PluginSettingTab {
     new Setting(containerEl)
       .setName("Clear conversation history")
       .setDesc(
-        "Permanently deletes every archived conversation (up to 50 are kept). Your current, active conversation is not affected. This can't be undone -- individual conversations can also be deleted one at a time from the History picker in the chat panel."
+        "Permanently deletes every archived conversation (up to 50 are kept). Your current conversation is not affected. This can't be undone; single conversations can also be deleted from the history list in the chat panel."
       )
       .addButton((button) =>
         button
@@ -227,7 +234,7 @@ export class CitedSettingTab extends PluginSettingTab {
           try {
             const claudeBin = await this.plugin.getClaudeBin();
             await testClaudeConnection(claudeBin, this.plugin.settings.claudeAuthToken || undefined);
-            statusEl.setText("Connected -- Cited can reach Claude.");
+            statusEl.setText("Connected: Cited can reach Claude.");
             statusEl.addClass("is-success");
           } catch (err) {
             statusEl.setText(`Failed: ${errorMessage(err)}`);

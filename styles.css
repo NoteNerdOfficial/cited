@@ -1,434 +1,713 @@
-/* Palette/components deliberately mirror Terminus's Pending Changes panel
-   (terminus/styles.css, "Design 3a" region) so Cited's two panels read as
-   the same product: hardcoded dark palette (not built from Obsidian's
-   theme variables, so it looks the same regardless of the user's active
-   theme), same spacing/radius/font-size scale, same button-reset trick,
-   same chevron/hover/is-expanded treatment. */
+/* Cited -- built entirely on Obsidian's theme variables, so the panels
+   follow the user's theme (light or dark), accent colour and fonts. */
 
-:where(.cited-view, .cited-chat-view) button {
+/* ---- Shared ---- */
+
+/* Text-like buttons: links, disclosure rows. Scoped under the plugin's own
+   containers so they outrank the theme's base button styles. */
+:is(.cited-view, .cited-chat-view, .cited-popover, .cited-history-modal)
+  :is(.cited-file-link, .cited-section-header, .cited-claim-summary, .cited-citation-toggle, .cited-example) {
   appearance: none;
   background: none;
   border: none;
+  box-shadow: none;
   margin: 0;
   padding: 0;
+  height: auto;
   color: inherit;
-  outline: inherit;
-  text-align: inherit;
-  box-sizing: border-box;
-  cursor: pointer;
   font: inherit;
-  font-family: inherit;
-  box-shadow: none !important;
-  background-image: none !important;
-  text-shadow: none !important;
-  filter: none !important;
+  text-align: inherit;
+  white-space: normal;
+  cursor: pointer;
 }
 
-.cited-view,
-.cited-chat-view {
-  background-color: #1a1a1c;
-  border: 1px solid #2a2a2d;
-  border-radius: 10px;
-  overflow: hidden;
-  color: #d6d6d9;
-  height: 100%;
-  display: flex;
-  flex-direction: column;
+:is(.cited-view, .cited-chat-view, .cited-popover, .cited-history-modal) .cited-icon-btn {
+  padding: var(--size-2-2);
+  height: auto;
+  background: none;
+  box-shadow: none;
 }
 
-.cited-status {
-  color: #77777c;
-  font-size: 12.5px;
-  padding: 14px;
+:is(.cited-view, .cited-chat-view, .cited-popover) .cited-icon-btn svg {
+  width: var(--icon-s);
+  height: var(--icon-s);
 }
 
-.cited-status-error {
-  color: #e05252;
+.cited-chat-view .cited-btn {
+  font-size: var(--font-ui-smaller);
+  padding: var(--size-2-1) var(--size-4-2);
+  height: auto;
 }
-
-.cited-progress {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.cited-progress-bar {
-  height: 3px;
-  border-radius: 2px;
-  background-color: #2a2a2d;
-  overflow: hidden;
-}
-
-.cited-progress-bar-fill {
-  height: 100%;
-  background: var(--interactive-accent, #7c6ff0);
-  transition: width 0.2s ease;
-}
-
-/* Once the query's run past our own turn estimate (see ChatView's
-   renderProgress), the percentage stops being a reliable number and the
-   label switches to "Wrapping up" -- pulse the bar too, so there's visible
-   motion even though its width has stopped changing, instead of a
-   completely static bar that reads as frozen alongside the text. */
-.cited-progress-bar-fill.is-wrapping-up {
-  animation: cited-progress-pulse 1.4s ease-in-out infinite;
-}
-
-@keyframes cited-progress-pulse {
-  0%, 100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.45;
-  }
-}
-
-.cited-progress-label {
-  color: #77777c;
-  font-size: 12px;
-}
-
-/* ---- Buttons ----
-   Same global-actions pair as Terminus's Pending Changes panel: primary
-   actions (Ask, New conversation, Open) get the solid accent-fill CTA
-   treatment ("Keep all"'s style, terminus/styles.css:311-319); the single
-   secondary action (History) gets the neutral outline treatment ("Reject
-   all"'s style, terminus/styles.css:299-306) -- deliberately grey, not
-   accent, so it doesn't compete with the primary actions. Export to note
-   stays a lighter accent-outline pill since it's a per-turn action, not a
-   panel-level primary one.
-   Selectors are prefixed with .cited-view/.cited-chat-view (rather than
-   relying on the bare class alone) so they reliably outrank Obsidian's own
-   theme-scoped base button rules (e.g. ".theme-dark button"), which can
-   otherwise still win and leave real button chrome showing through --
-   same reasoning as terminus/styles.css:295-298. */
-
-.cited-view .cited-btn-solid,
-.cited-chat-view .cited-btn-solid {
-  background: var(--interactive-accent, #7c6ff0);
-  border: none;
-  color: var(--text-on-accent, #fff);
-  font-weight: 600;
-  border-radius: 6px;
-  padding: 6px 10px;
-  font-size: 11.5px;
-}
-
-/* Terminus never gave its solid/outline variants a hover state (only its
-   ghost buttons got one, terminus/styles.css:336,349) so there's no
-   existing rule to mirror here -- brightness/background nudges consistent
-   with the rest of this palette's hover treatments (.cited-claim-summary,
-   .cited-citation-summary use the same #232326 step). */
-.cited-view .cited-btn-solid:hover,
-.cited-chat-view .cited-btn-solid:hover {
-  filter: brightness(1.12);
-}
-
-.cited-view .cited-btn-outline,
-.cited-chat-view .cited-btn-outline {
-  background: transparent;
-  border: 1px solid #3a3a3d;
-  color: #a8a8ad;
-  border-radius: 6px;
-  padding: 6px 10px;
-  font-size: 11.5px;
-}
-
-.cited-view .cited-btn-outline:hover,
-.cited-chat-view .cited-btn-outline:hover {
-  background: #232326;
-  border-color: #4a4a4d;
-  color: #c8c8cd;
-}
-
-.cited-view .cited-btn-accent,
-.cited-chat-view .cited-btn-accent {
-  background: transparent;
-  border: 1px solid var(--interactive-accent, #7c6ff0);
-  color: var(--interactive-accent, #c9c2ff);
-  border-radius: 6px;
-  font-size: 11px;
-  font-weight: 600;
-  padding: 5px 10px;
-}
-
-.cited-view .cited-btn-accent:hover,
-.cited-chat-view .cited-btn-accent:hover {
-  background: var(--interactive-accent, #7c6ff0);
-  color: var(--text-on-accent, #fff);
-}
-
-/* ---- Chevrons / expand state ---- */
 
 .cited-chevron {
+  display: inline-flex;
+  color: var(--text-faint);
   flex: 0 0 auto;
-  color: #77777c;
-  font-size: 18px;
-  width: 18px;
-  text-align: center;
-  line-height: 1;
 }
 
-.cited-claim-summary.is-expanded .cited-chevron,
-.cited-citation-summary.is-expanded .cited-chevron {
-  color: var(--interactive-accent, #c9c2ff);
+.cited-chevron svg,
+.cited-citation-toggle svg {
+  width: var(--icon-xs);
+  height: var(--icon-xs);
+  transition: transform 120ms ease;
 }
 
-/* ---- ChatView ---- */
+.is-expanded > .cited-chevron svg,
+.cited-citation-toggle.is-expanded svg {
+  transform: rotate(90deg);
+}
 
-.cited-chat-header {
-  display: flex;
+.cited-chip {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 12px 14px;
-  background-color: #1f1f22;
-  border-bottom: 1px solid #2a2a2d;
+  gap: var(--size-2-1);
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+  background: var(--background-modifier-hover);
+  border-radius: var(--radius-s);
+  padding: 1px var(--size-4-2);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cited-chip-icon svg {
+  width: var(--icon-xs);
+  height: var(--icon-xs);
+}
+
+.cited-empty {
+  padding: var(--size-4-6) var(--size-4-4);
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  line-height: var(--line-height-normal);
+}
+
+.cited-empty-title {
+  color: var(--text-normal);
+  font-weight: var(--font-semibold);
+  font-size: var(--font-ui-medium);
+  margin-bottom: var(--size-2-2);
+}
+
+.cited-empty p {
+  margin: 0 0 var(--size-4-3);
+}
+
+.cited-empty-hint {
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+}
+
+.cited-empty-examples {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--size-2-2);
+  margin-bottom: var(--size-4-3);
+}
+
+.cited-chat-view .cited-example {
+  color: var(--text-accent);
+  padding: var(--size-2-2) var(--size-4-2);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+}
+
+.cited-chat-view .cited-example:hover {
+  background: var(--background-modifier-hover);
+}
+
+.cited-chat-view .cited-example:focus-visible,
+:is(.cited-view, .cited-popover) .cited-file-link:focus-visible,
+.cited-view :is(.cited-section-header, .cited-claim-summary, .cited-citation-toggle):focus-visible,
+.cited-marker:focus-visible,
+.cited-history-row:focus-visible {
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: 1px;
+  border-radius: var(--radius-s);
+}
+
+/* ---- Badges ---- */
+
+.cited-badge {
+  font-size: var(--font-ui-smaller);
+  line-height: 1.4;
+  padding: 0 var(--size-4-1);
+  border-radius: var(--radius-s);
+  border: 1px solid transparent;
+  white-space: nowrap;
   flex: 0 0 auto;
 }
 
-.cited-chat-title {
-  color: #e8e8ea;
-  font-size: 14px;
-  font-weight: 700;
+.cited-badge.is-quote {
+  color: var(--text-accent);
+  border-color: hsla(var(--interactive-accent-hsl), 0.45);
 }
 
-.cited-chat-header-actions {
+.cited-badge.is-inferred {
+  color: var(--text-muted);
+  border-color: var(--background-modifier-border);
+  border-style: dashed;
+}
+
+.cited-badge.is-not-found {
+  color: var(--text-error);
+  border-color: rgba(var(--color-red-rgb), 0.45);
+}
+
+.cited-badge.is-warning {
+  color: var(--text-warning);
+  border-color: rgba(var(--color-orange-rgb), 0.45);
+}
+
+.is-warning {
+  color: var(--text-warning);
+}
+
+/* ---- Excerpts ---- */
+
+.cited-excerpt {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--font-ui-small);
+  line-height: var(--line-height-normal);
+  color: var(--text-muted);
+  background: var(--background-secondary);
+  border-radius: var(--radius-s);
+  padding: var(--size-4-2) var(--size-4-3);
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.cited-excerpt-highlight {
+  color: var(--text-normal);
+  background: hsla(var(--interactive-accent-hsl), 0.22);
+  border-radius: 2px;
+}
+
+.cited-file-link {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--size-4-1);
+  min-width: 0;
+  overflow: hidden;
+}
+
+.cited-file-name {
+  color: var(--text-accent);
+  font-size: var(--font-ui-small);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cited-file-link:hover .cited-file-name {
+  text-decoration: underline;
+}
+
+.cited-file-folder {
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---- Chat panel ---- */
+
+.cited-chat-view.view-content {
   display: flex;
-  gap: 8px;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
 }
 
 .cited-chat-history {
   flex: 1 1 auto;
   overflow-y: auto;
-  padding: 4px 0;
+  padding: var(--size-4-1) 0;
 }
 
 .cited-turn {
-  padding: 10px 14px;
-  border-bottom: 1px solid #232326;
+  padding: var(--size-4-3) var(--size-4-4);
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.cited-turn.is-pending {
+  border-bottom: none;
+}
+
+.cited-turn-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--size-2-2);
+  margin-bottom: var(--size-2-3);
 }
 
 .cited-turn-question {
-  color: #e0e0e3;
-  font-size: 13px;
-  font-weight: 600;
-  margin-bottom: 6px;
+  color: var(--text-normal);
+  font-weight: var(--font-semibold);
+  font-size: var(--font-ui-medium);
+  margin-bottom: var(--size-2-3);
 }
 
 .cited-turn-answer {
-  color: #d6d6d9;
-  font-size: 12.5px;
-  line-height: 1.6;
+  font-size: var(--font-text-size);
+  line-height: var(--line-height-normal);
+  user-select: text;
 }
 
-.cited-turn-answer p:first-child {
+.cited-turn-answer > :first-child {
   margin-top: 0;
 }
 
-.cited-turn-answer p:last-child {
+.cited-turn-answer > :last-child {
   margin-bottom: 0;
 }
 
-/* No bottom rule while an answer is still coming in: the progress line
-   directly below belongs to this turn. */
-.cited-turn.is-pending {
-  border-bottom: none;
-  padding-bottom: 2px;
+::highlight(cited-sourced) {
+  text-decoration: underline;
+  text-decoration-color: hsla(var(--interactive-accent-hsl), 0.45);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
 }
 
-.cited-turn-timings {
-  margin-top: 6px;
-  color: #7a7a80;
-  font-size: 11px;
+::highlight(cited-focus) {
+  background-color: var(--text-highlight-bg);
+}
+
+.cited-marker {
+  display: inline-block;
+  min-width: 1.4em;
+  margin-left: 1px;
+  padding: 0 0.3em;
+  border-radius: var(--radius-s);
+  background: hsla(var(--interactive-accent-hsl), 0.14);
+  color: var(--text-accent);
+  font-size: 0.7em;
+  font-weight: var(--font-semibold);
+  line-height: 1.5;
+  text-align: center;
   font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  user-select: none;
+}
+
+.cited-marker:hover {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.cited-turn-note {
+  margin-top: var(--size-4-2);
+  padding: var(--size-2-3) var(--size-4-2);
+  border-left: 2px solid var(--text-warning);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.cited-turn-footer {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+  margin-top: var(--size-4-2);
+}
+
+.cited-turn-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.cited-turn-summary .is-partial {
+  color: var(--text-normal);
 }
 
 .cited-turn-actions {
   display: flex;
-  justify-content: flex-end;
-  margin-top: 6px;
+  flex: 0 0 auto;
+  gap: var(--size-2-1);
+  opacity: 0.6;
+  transition: opacity 120ms ease;
 }
 
-.cited-marker {
-  color: var(--interactive-accent, #c9c2ff);
+.cited-turn:hover .cited-turn-actions,
+.cited-turn-actions:focus-within {
+  opacity: 1;
+}
+
+.cited-trail {
+  margin-top: var(--size-2-3);
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+
+.cited-trail summary {
   cursor: pointer;
-  font-size: 0.75em;
-  padding: 0 2px;
+  color: var(--text-faint);
 }
 
-.cited-marker:hover {
-  text-decoration: underline;
+.cited-trail summary:hover {
+  color: var(--text-muted);
 }
 
-.cited-chat-scope-row {
+.cited-trail ol {
+  margin: var(--size-2-2) 0 0;
+  padding-left: var(--size-4-6);
+  overflow-wrap: anywhere;
+}
+
+.cited-turn-timings {
+  margin-top: var(--size-2-3);
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+  font-variant-numeric: tabular-nums;
+}
+
+.cited-error {
+  margin: var(--size-4-3) var(--size-4-4);
+  padding: var(--size-4-2) var(--size-4-3);
+  border-left: 2px solid var(--text-error);
+  background: var(--background-secondary);
+  border-radius: var(--radius-s);
+  font-size: var(--font-ui-small);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--size-4-2);
+}
+
+.cited-error-text {
+  color: var(--text-error);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* ---- Progress ---- */
+
+.cited-progress {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-2-3);
+  margin-top: var(--size-4-2);
+}
+
+.cited-progress-head {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 10px 12px;
-  background-color: #1f1f22;
-  border-top: 1px solid #2a2a2d;
+  justify-content: space-between;
+  gap: var(--size-4-2);
+}
+
+.cited-progress-label {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.cited-progress-bar {
+  position: relative;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--background-modifier-border);
+  overflow: hidden;
+}
+
+.cited-progress-bar-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 30%;
+  background: var(--interactive-accent);
+  border-radius: 1px;
+  animation: cited-indeterminate 1.4s ease-in-out infinite;
+}
+
+@keyframes cited-indeterminate {
+  0% {
+    left: -30%;
+  }
+  100% {
+    left: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cited-progress-bar-fill {
+    animation: none;
+    width: 100%;
+    opacity: 0.5;
+  }
+}
+
+.cited-progress-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-faint);
+}
+
+.cited-progress-steps li {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cited-progress-steps li:last-child {
+  color: var(--text-muted);
+}
+
+.cited-progress-steps li.is-more {
+  font-style: italic;
+}
+
+/* ---- Composer ---- */
+
+.cited-composer {
   flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-2-3);
+  padding: var(--size-4-2) var(--size-4-3) var(--size-4-3);
+  border-top: 1px solid var(--background-modifier-border);
 }
 
-.cited-chat-scope-label {
-  color: #77777c;
-  font-size: 11px;
-  flex: 0 0 auto;
+.cited-context-row {
+  display: flex;
 }
 
-/* Scoped with the .cited-chat-view ancestor + input tag (not a bare class)
-   for the same reason as cited-btn-*/terminus/styles.css:295-298: this is
-   an <input type="text">, and Obsidian's theme has its own base styling for
-   input[type="text"] (background, border, focus glow) that a bare
-   ".cited-chat-scope-input" (0,1,0) loses to -- unlike .cited-chat-input,
-   which is a <textarea> and so never matches that rule at all. box-shadow
-   is reset with !important for the same "no lingering theme glow" reason
-   as the button reset above. */
-/* Same field look as the scope input beside it; the extra right padding
-   leaves room for Obsidian's own .dropdown chevron. */
-.cited-chat-view select.cited-chat-model-select {
-  flex: 0 0 auto;
-  height: auto;
-  background-color: #141416 !important;
-  border: 1px solid #2a2a2d !important;
-  border-radius: 7px;
-  color: #d6d6d9 !important;
-  padding: 8px 26px 8px 10px;
-  font-size: 12.5px;
-  font-family: inherit;
-  box-shadow: none !important;
+.cited-context-chip {
+  color: var(--text-normal);
+  background: hsla(var(--interactive-accent-hsl), 0.12);
+  padding-right: 0;
 }
 
-.cited-chat-view select.cited-chat-model-select:disabled {
-  opacity: 0.6;
-}
-
-.cited-chat-view input.cited-chat-scope-input {
-  flex: 1 1 auto;
-  min-width: 0;
-  background-color: #141416 !important;
-  background-image: none !important;
-  border: 1px solid #2a2a2d !important;
-  border-radius: 7px;
-  color: #d6d6d9 !important;
-  padding: 8px 10px;
-  font-size: 12.5px;
-  font-family: inherit;
-  box-shadow: none !important;
-}
-
-.cited-chat-view input.cited-chat-scope-input:disabled {
-  opacity: 0.6;
-}
-
-.cited-chat-view input.cited-chat-scope-input:focus {
-  outline: none;
-  border-color: var(--interactive-accent, #7c6ff0) !important;
-  box-shadow: none !important;
-}
-
-.cited-chat-input-row {
+.cited-input-row {
   display: flex;
   align-items: flex-end;
-  gap: 8px;
-  padding: 10px 12px;
-  background-color: #1f1f22;
-  flex: 0 0 auto;
+  gap: var(--size-4-2);
 }
 
-.cited-chat-input {
+.cited-chat-view textarea.cited-input {
   flex: 1 1 auto;
-  background-color: #141416;
-  border: 1px solid #2a2a2d;
-  border-radius: 7px;
-  color: #d6d6d9;
-  padding: 8px 10px;
-  font-size: 12.5px;
-  font-family: inherit;
+  min-height: 3.2em;
+  max-height: 40vh;
   resize: vertical;
+  font-size: var(--font-ui-small);
+  line-height: var(--line-height-normal);
 }
 
-.cited-chat-input:disabled {
-  opacity: 0.6;
+.cited-chat-view button.cited-send {
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: var(--radius-m);
 }
 
-.cited-chat-input:focus {
-  outline: none;
-  border-color: var(--interactive-accent, #7c6ff0);
+.cited-chat-view button.cited-send.is-stop {
+  background: var(--background-modifier-error);
+  color: var(--text-on-accent);
 }
 
-/* ---- CitedView (citations panel) ---- */
-
-.cited-turn-section {
-  border-bottom: 1px solid #232326;
+.cited-send svg {
+  width: var(--icon-s);
+  height: var(--icon-s);
 }
 
-.cited-turn-section:last-child {
-  border-bottom: none;
-}
-
-.cited-turn-section-header {
+.cited-options {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 10px 14px;
-  background-color: #1f1f22;
-  cursor: pointer;
+  gap: var(--size-2-2);
 }
 
-.cited-turn-section-header:hover {
-  background-color: #232326;
-}
-
-.cited-turn-section-text {
+.cited-scope {
   flex: 1 1 auto;
   min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--size-2-2);
+  padding: 0 var(--size-2-2) 0 var(--size-4-2);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  background: var(--background-modifier-form-field);
+}
+
+.cited-scope:focus-within {
+  border-color: var(--interactive-accent);
+}
+
+.cited-scope-icon {
+  display: inline-flex;
+  color: var(--text-faint);
+}
+
+.cited-scope-icon svg {
+  width: var(--icon-xs);
+  height: var(--icon-xs);
+}
+
+.cited-chat-view input.cited-scope-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  padding: var(--size-2-2) 0;
+  height: auto;
+  font-size: var(--font-ui-smaller);
+}
+
+.cited-chat-view input.cited-scope-input:focus {
+  box-shadow: none;
+}
+
+.cited-chat-view select.cited-model {
+  flex: 0 0 auto;
+  font-size: var(--font-ui-smaller);
+  height: auto;
+  padding-top: var(--size-2-2);
+  padding-bottom: var(--size-2-2);
+}
+
+/* ---- Hover card ---- */
+
+.cited-popover {
+  position: fixed;
+  z-index: var(--layer-popover);
+  max-height: 60vh;
+  overflow-y: auto;
+  padding: var(--size-4-2) var(--size-4-3);
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  box-shadow: var(--shadow-s);
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-2);
+}
+
+.cited-popover-title {
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+}
+
+.cited-popover-source {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-2-2);
+}
+
+.cited-popover-source-head {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-1);
+  min-width: 0;
+}
+
+.cited-popover .cited-excerpt {
+  max-height: 140px;
+}
+
+/* ---- Sources panel ---- */
+
+.cited-view.view-content {
+  padding: 0;
+  overflow-y: auto;
+}
+
+.cited-section {
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.cited-view .cited-section-header {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--size-4-2);
+  width: 100%;
+  padding: var(--size-4-3) var(--size-4-3);
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--background-secondary);
+}
+
+.cited-view .cited-section-header:hover {
+  background: var(--background-modifier-hover);
+}
+
+.cited-section-header .cited-chevron {
+  margin-top: 3px;
+}
+
+.cited-section-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.cited-section-question {
+  color: var(--text-normal);
+  font-weight: var(--font-semibold);
+  font-size: var(--font-ui-small);
+}
+
+.cited-section-meta {
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+  margin-top: 1px;
+}
+
+.cited-claims {
+  padding: var(--size-2-2) var(--size-4-2) var(--size-4-2);
   display: flex;
   flex-direction: column;
   gap: 1px;
 }
 
-.cited-turn-section-question {
-  color: #c8c8cd;
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.cited-turn-section-meta {
-  color: #5a5a5e;
-  font-size: 11px;
-}
-
-.cited-claims-list {
-  padding: 4px 6px 6px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+.cited-claim {
+  border-radius: var(--radius-m);
+  transition: background-color 300ms ease;
 }
 
 .cited-claim.is-expanded {
-  border: 1px solid var(--interactive-accent, #7c6ff0);
-  border-radius: 8px;
-  margin-top: 4px;
-  overflow: hidden;
+  background: var(--background-secondary);
 }
 
-.cited-claim-summary {
+.cited-claim.is-flashing {
+  background: hsla(var(--interactive-accent-hsl), 0.15);
+}
+
+.cited-view .cited-claim-summary {
   display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 8px;
-  border-radius: 7px;
-  cursor: pointer;
+  align-items: flex-start;
+  gap: var(--size-4-2);
+  width: 100%;
+  padding: var(--size-4-2);
+  border-radius: var(--radius-m);
 }
 
-.cited-claim-summary:hover {
-  background-color: #232326;
+.cited-view .cited-claim-summary:hover {
+  background: var(--background-modifier-hover);
 }
 
-.cited-claim-summary.is-expanded {
-  background-color: #232326;
-  border-radius: 0;
+.cited-claim-summary .cited-chevron {
+  margin-top: 3px;
+}
+
+.cited-claim-number {
+  flex: 0 0 auto;
+  min-width: 1.6em;
+  margin-top: 1px;
+  padding: 0 0.3em;
+  border-radius: var(--radius-s);
+  background: hsla(var(--interactive-accent-hsl), 0.14);
+  color: var(--text-accent);
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-semibold);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 
 .cited-claim-info {
@@ -437,172 +716,99 @@
 }
 
 .cited-claim-text {
-  color: #e0e0e3;
-  font-size: 12.5px;
-  line-height: 1.4;
+  color: var(--text-normal);
+  font-size: var(--font-ui-small);
+  line-height: 1.45;
 }
 
 .cited-claim-meta {
-  color: #77777c;
-  font-size: 11px;
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
   margin-top: 2px;
 }
 
 .cited-claim-body {
-  padding: 2px 6px 6px 24px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--size-2-1);
+  padding: 0 var(--size-4-2) var(--size-4-2) calc(var(--size-4-2) + 1.6em + var(--size-4-2));
 }
 
-.cited-citation {
-  border-radius: 6px;
-}
-
-.cited-citation.is-expanded {
-  border: 1px solid #3a3a3d;
-  border-radius: 6px;
-  overflow: hidden;
-}
-
-.cited-citation-summary {
+.cited-citation-head {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 8px;
-  border-radius: 6px;
-  cursor: pointer;
-}
-
-.cited-citation-summary:hover {
-  background-color: #232326;
-}
-
-.cited-citation-summary.is-expanded {
-  background-color: #1f1f22;
-  border-radius: 0;
-}
-
-.cited-citation-info {
-  flex: 1 1 auto;
+  gap: var(--size-4-1);
   min-width: 0;
+  padding: var(--size-2-1) 0;
+}
+
+.cited-view .cited-citation-toggle {
+  display: inline-flex;
+  color: var(--text-faint);
+  padding: var(--size-2-1);
+  border-radius: var(--radius-s);
+}
+
+.cited-view .cited-citation-toggle:hover {
+  color: var(--text-normal);
+  background: var(--background-modifier-hover);
+}
+
+.cited-citation-head .cited-file-link {
+  flex: 0 1 auto;
+}
+
+.cited-badges {
   display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.cited-citation-file {
-  color: #e0e0e3;
-  font-family: var(--font-monospace);
-  font-size: 11.5px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.cited-badge {
-  font-size: 10px;
-  padding: 1px 6px;
-  border-radius: 4px;
-  text-transform: uppercase;
-  letter-spacing: 0.02em;
+  gap: var(--size-2-1);
   flex: 0 0 auto;
 }
 
-.cited-badge-quote {
-  border: 1px solid var(--interactive-accent, #7c6ff0);
-  color: var(--interactive-accent, #c9c2ff);
+.cited-view .cited-open {
+  margin-left: auto;
+  opacity: 0;
 }
 
-.cited-badge-inferred {
-  border: 1px dashed #5a5a5e;
-  color: #9a9a9f;
-}
-
-.cited-badge-stale {
-  border: 1px solid #d9a441;
-  color: #d9a441;
-}
-
-.cited-badge-scope {
-  display: inline-block;
-  border: 1px solid #3a3a3d;
-  color: #a8a8ad;
-  margin-bottom: 6px;
+.cited-citation-head:hover .cited-open,
+.cited-view .cited-open:focus-visible {
+  opacity: 1;
 }
 
 .cited-citation-body {
-  padding: 0 8px 8px;
-  background-color: #1a1a1c;
+  padding: 0 0 var(--size-4-2) calc(var(--icon-xs) + var(--size-4-2));
 }
 
-.cited-excerpt {
-  background-color: #141416;
-  border-radius: 6px;
-  padding: 8px 10px;
-  white-space: pre-wrap;
-  font-size: 11.5px;
-  line-height: 1.6;
-  color: #9a9a9f;
-  max-height: 240px;
-  overflow-y: auto;
-  margin: 6px 0 0;
-}
+/* ---- History modal ---- */
 
-.cited-excerpt-highlight {
-  background-color: rgba(124, 111, 240, 0.25);
-  color: #e0e0e3;
-  border-radius: 2px;
-}
-
-/* ---- ConversationHistoryModal -- same dark palette as the two panels,
-   since Obsidian's default modal chrome would otherwise clash with them. */
-
-.cited-history-modal {
-  background-color: #1a1a1c;
-  color: #d6d6d9;
-}
-
-.cited-history-modal h3 {
-  color: #e8e8ea;
-  margin-top: 0;
-}
-
-.cited-history-search {
+.cited-history-modal input.cited-history-search {
   width: 100%;
-  background-color: #141416;
-  border: 1px solid #2a2a2d;
-  border-radius: 7px;
-  color: #d6d6d9;
-  padding: 8px 10px;
-  font-size: 12.5px;
-  margin-bottom: 10px;
-}
-
-.cited-history-search:focus {
-  outline: none;
-  border-color: var(--interactive-accent, #7c6ff0);
+  margin-bottom: var(--size-4-3);
 }
 
 .cited-history-list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  max-height: 50vh;
+  gap: 1px;
+  max-height: 55vh;
   overflow-y: auto;
+}
+
+.cited-history-empty {
+  color: var(--text-muted);
+  padding: var(--size-4-3) var(--size-4-2);
 }
 
 .cited-history-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
-  border-radius: 6px;
+  gap: var(--size-4-2);
+  padding: var(--size-4-2) var(--size-4-3);
+  border-radius: var(--radius-m);
   cursor: pointer;
 }
 
 .cited-history-row:hover {
-  background-color: #232326;
+  background: var(--background-modifier-hover);
 }
 
 .cited-history-row-info {
@@ -611,56 +817,45 @@
 }
 
 .cited-history-row-question {
-  color: #e0e0e3;
-  font-size: 12.5px;
-  font-weight: 500;
+  color: var(--text-normal);
+  font-size: var(--font-ui-small);
 }
 
 .cited-history-row-meta {
   display: flex;
-  gap: 10px;
-  color: #77777c;
-  font-size: 11px;
+  gap: var(--size-4-3);
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
   margin-top: 2px;
 }
 
-/* Scoped with the .cited-history-modal ancestor (not a bare class) for the
-   same reason as terminus/styles.css:295-298 and cited-btn-*: a bare
-   ".cited-history-delete" (0,1,0) loses to Obsidian's own theme-scoped
-   button rules like ".theme-dark button" (0,1,1), leaving real button
-   chrome showing through. */
+.cited-history-row-match {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  margin-top: 2px;
+}
+
 .cited-history-modal .cited-history-delete {
-  appearance: none;
-  background: none;
-  border: none;
-  margin: 0;
-  padding: 0;
-  color: inherit;
-  outline: inherit;
-  text-align: inherit;
-  font: inherit;
-  box-sizing: border-box;
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  border-radius: 6px;
-  color: #6d6d72;
-  cursor: pointer;
+  color: var(--text-faint);
+  opacity: 0;
+}
+
+.cited-history-row:hover .cited-history-delete,
+.cited-history-modal .cited-history-delete:focus-visible {
+  opacity: 1;
 }
 
 .cited-history-modal .cited-history-delete:hover {
-  background-color: #2a2a2d;
-  color: #e05252;
+  color: var(--text-error);
 }
+
+/* ---- Modals and settings ---- */
 
 .cited-confirm-modal-actions {
   display: flex;
   justify-content: flex-end;
-  gap: 8px;
-  margin-top: 12px;
+  gap: var(--size-4-2);
+  margin-top: var(--size-4-3);
 }
 
 .cited-setting-status {

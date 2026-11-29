@@ -1,11 +1,12 @@
-import { Component, ItemView, MarkdownRenderer, Notice, WorkspaceLeaf } from "obsidian";
-import { CitedAnswer, QueryTimings } from "../model";
+import { Component, ItemView, MarkdownRenderer, Notice, setIcon, TFile, WorkspaceLeaf } from "obsidian";
+import { CitedAnswer, QueryTimings, QuestionContext } from "../model";
 import { LivePhase, visibleAnswerText } from "../claude/streamText";
-import type { PendingTurn } from "../state/ConversationStore";
-import { insertDomMarkers } from "../citations/markers";
-import { exportAnswerToNote } from "../export/exportToNote";
-import { ConversationHistoryModal } from "../modals/ConversationHistoryModal";
+import { claimNumbers, tallyCitations } from "../citations/markers";
+import { decorateAnswer } from "../citations/decorate";
+import { copyAnswerWithCitations, exportAnswerToNote, insertAnswerAtCursor } from "../export/exportToNote";
 import { FolderSuggest } from "../ui/FolderSuggest";
+import { ClaimPopover } from "../ui/ClaimPopover";
+import { iconButton } from "../ui/excerpt";
 import { errorMessage } from "../util/errors";
 import type CitedPlugin from "../main";
 import { MODEL_OPTIONS } from "../settings";
@@ -15,6 +16,14 @@ export const CHAT_VIEW_TYPE = "cited-chat";
 const LIVE_RENDER_MS = 80;
 const PREWARM_AFTER_RENDER_MS = 300;
 const PREWARM_AFTER_TYPING_MS = 900;
+const FOCUS_HIGHLIGHT_MS = 2500;
+const LIVE_STEPS_SHOWN = 5;
+
+const EXAMPLE_QUESTIONS = [
+  "Summarize what my notes say about …",
+  "What did I decide about …, and why?",
+  "Where do my notes disagree about …?",
+];
 
 function seconds(ms: number): string {
   return `${(ms / 1000).toFixed(1)}s`;
@@ -46,35 +55,71 @@ export function formatTimings(t: QueryTimings): string {
   return phases.length ? `${head} — ${phases.join(" · ")}` : head;
 }
 
-export class ChatView extends ItemView {
-  private inputEl: HTMLTextAreaElement | null = null;
-  // Preserved across re-renders (full rebuild on every store "change", same
-  // as PendingChangesView) so an external event -- e.g. markFileStale
-  // firing because the user edited an unrelated note in another pane --
-  // doesn't wipe out a question they're mid-typing here.
-  private draftText = "";
-  // Per-question, not per-conversation: the user can narrow or widen scope
-  // freely between questions in the same conversation. Empty string means
-  // the whole vault. Preserved across re-renders for the same reason as
-  // draftText above.
-  private draftScopePath = "";
+function plural(n: number, one: string, many = `${one}s`): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
 
-  // The answer being streamed in. The element outlives full re-renders (it's
-  // re-attached, not rebuilt) so a progress update mid-answer doesn't make
-  // the text flicker. Markdown is re-rendered at most every LIVE_RENDER_MS.
-  private historyEl: HTMLElement | null = null;
+/** One rendered past turn, kept between renders so its markdown isn't
+ *  rebuilt on every store change. */
+interface RenderedTurn {
+  el: HTMLElement;
+  component: Component;
+  /** The claims' DOM ranges in the rendered answer (see decorateAnswer). */
+  ranges: Map<string, Range>;
+}
+
+/** The CSS Custom Highlight API: underlines sourced text without wrapping
+ *  it in elements (which would fight with the rendered markdown). */
+interface HighlightLike {
+  add(range: Range): void;
+  delete(range: Range): void;
+  clear(): void;
+}
+interface HighlightWindow {
+  Highlight?: new () => HighlightLike;
+  CSS: { highlights?: Map<string, HighlightLike> };
+}
+
+export class ChatView extends ItemView {
+  private historyEl!: HTMLElement;
+  private inputEl!: HTMLTextAreaElement;
+  private scopeInput!: HTMLInputElement;
+  private scopeClear!: HTMLButtonElement;
+  private modelSelect!: HTMLSelectElement;
+  private sendBtn!: HTMLButtonElement;
+  private contextRow!: HTMLElement;
+
+  /** What the next question is about (set by "Ask about this note" and
+   *  similar); shown as a chip above the question box. */
+  private context: QuestionContext | null = null;
+
+  private turns = new Map<string, RenderedTurn>();
+  private turnsKey = "";
+  private shownTurnCount = 0;
+
+  // The question being answered. Its elements live until it finishes, so a
+  // progress update or streamed token never rebuilds them.
+  private pendingEl: HTMLElement | null = null;
   private liveAnswerEl: HTMLElement | null = null;
+  private progressEl: HTMLElement | null = null;
   private liveComponent: Component | null = null;
   private liveRenderedText = "";
   private liveRenderSeq = 0;
   private liveRenderTimer: number | null = null;
   private livePhase: LivePhase = "searching";
+
   private prewarmTimer: number | null = null;
-  // To spot a question finishing (loading -> not loading) across renders.
+  private focusTimer: number | null = null;
   private wasLoading = false;
+  private restoredRequest: unknown = null;
+
+  private popover: ClaimPopover;
+  private sourced: HighlightLike | null = null;
+  private focused: HighlightLike | null = null;
 
   constructor(leaf: WorkspaceLeaf, private plugin: CitedPlugin) {
     super(leaf);
+    this.popover = new ClaimPopover(this.app);
   }
 
   getViewType(): string {
@@ -90,16 +135,37 @@ export class ChatView extends ItemView {
   }
 
   async onOpen(): Promise<void> {
-    this.plugin.conversationStore.on("change", this.render);
-    this.plugin.conversationStore.on("stream", this.onStream);
+    this.addAction("history", "Conversation history", () => this.plugin.openHistory());
+    this.addAction("square-pen", "New conversation", () => void this.plugin.conversationStore.startNewConversation());
+
+    this.contentEl.empty();
+    this.contentEl.addClass("cited-chat-view");
+    this.historyEl = this.contentEl.createDiv({ cls: "cited-chat-history" });
+    this.buildComposer(this.contentEl.createDiv({ cls: "cited-composer" }));
+    this.setUpHighlights();
+
+    const store = this.plugin.conversationStore;
+    store.on("change", this.render);
+    store.on("progress", this.renderProgress);
+    store.on("stream", this.onStream);
+    store.on("reveal-claim", this.revealClaim);
     this.render();
   }
 
   async onClose(): Promise<void> {
-    this.plugin.conversationStore.off("change", this.render);
-    this.plugin.conversationStore.off("stream", this.onStream);
-    this.resetLiveAnswer();
+    const store = this.plugin.conversationStore;
+    store.off("change", this.render);
+    store.off("progress", this.renderProgress);
+    store.off("stream", this.onStream);
+    store.off("reveal-claim", this.revealClaim);
+    this.popover.hide();
+    this.resetLive();
+    this.clearTurns();
+    const registry = (this.contentEl.win as unknown as HighlightWindow).CSS.highlights;
+    registry?.delete("cited-sourced");
+    registry?.delete("cited-focus");
     if (this.prewarmTimer !== null) window.clearTimeout(this.prewarmTimer);
+    if (this.focusTimer !== null) window.clearTimeout(this.focusTimer);
   }
 
   /** Puts the cursor in the question box (ribbon icon / command). */
@@ -107,124 +173,287 @@ export class ChatView extends ItemView {
     this.inputEl?.focus();
   }
 
+  /** Narrows the next question to `folder` ("" for the whole vault). */
+  setScope(folder: string): void {
+    this.scopeInput.value = folder;
+    this.updateScopeClear();
+    this.schedulePrewarm(PREWARM_AFTER_RENDER_MS);
+    this.focusInput();
+  }
+
+  /** Makes the next question about a note or a selection in one. */
+  setContext(context: QuestionContext | null): void {
+    this.context = context;
+    this.renderContextRow();
+    this.focusInput();
+  }
+
+  private setUpHighlights(): void {
+    const win = this.contentEl.win as unknown as HighlightWindow;
+    if (!win.Highlight || !win.CSS.highlights) return;
+    this.sourced = new win.Highlight();
+    this.focused = new win.Highlight();
+    win.CSS.highlights.set("cited-sourced", this.sourced);
+    win.CSS.highlights.set("cited-focus", this.focused);
+  }
+
+  // ---- History ----
+
   private render = (): void => {
-    const container = this.contentEl;
-    container.empty();
-    container.addClass("cited-chat-view");
+    const store = this.plugin.conversationStore;
+    const conversation = store.getConversation();
+    const loading = store.isLoading();
+    const pending = loading ? store.getPending() : null;
+    const history = this.historyEl;
 
-    const header = container.createDiv({ cls: "cited-chat-header" });
-    header.createEl("span", { text: "Cited", cls: "cited-chat-title" });
-
-    const headerActions = header.createDiv({ cls: "cited-chat-header-actions" });
-    headerActions
-      .createEl("button", { text: "History", cls: "cited-btn-outline" })
-      .addEventListener("click", () => this.openHistory());
-    headerActions
-      .createEl("button", { text: "New conversation", cls: "cited-btn-solid" })
-      .addEventListener("click", () => void this.plugin.conversationStore.startNewConversation());
-
-    const history = container.createDiv({ cls: "cited-chat-history" });
-    this.historyEl = history;
-    const conversation = this.plugin.conversationStore.getConversation();
-    const loading = this.plugin.conversationStore.isLoading();
-    const pending = loading ? this.plugin.conversationStore.getPending() : null;
-    if (!pending) this.resetLiveAnswer();
-
-    if (conversation.turns.length === 0 && !loading) {
-      history.createDiv({ cls: "cited-status", text: "Ask a question about your vault to get started." });
+    const key = `${conversation.id}|${this.plugin.settings.showTimings}`;
+    if (key !== this.turnsKey) {
+      this.clearTurns();
+      this.turnsKey = key;
     }
+    if (!pending) this.resetLive();
 
-    for (const turn of conversation.turns) {
-      this.renderTurn(history, turn);
-    }
+    const nearBottom = history.scrollHeight - history.scrollTop - history.clientHeight < 48;
+    const scrollTop = history.scrollTop;
 
-    const error = this.plugin.conversationStore.getError();
-    if (error) history.createDiv({ cls: "cited-status cited-status-error", text: `Error: ${error}` });
-    if (pending) this.renderPendingTurn(history, pending);
-    if (loading) this.renderProgress(history);
+    const nodes: HTMLElement[] = [];
+    const error = store.getError();
+    if (conversation.turns.length === 0 && !pending && !error) nodes.push(this.buildEmptyState());
+    for (const turn of conversation.turns) nodes.push(this.renderedTurn(turn).el);
+    if (error) nodes.push(this.buildError(error));
+    if (pending) nodes.push(this.pendingTurnEl(pending.question, pending.scopePath, pending.context));
+    history.replaceChildren(...nodes);
+    if (pending) this.renderProgress();
 
-    // Keep the latest turn in view after every re-render, not just after
-    // submitting a question -- a stale-badge update should still surface a
-    // freshly-appended turn if the user scrolled up in the meantime.
-    history.scrollTop = history.scrollHeight;
+    const grew = conversation.turns.length !== this.shownTurnCount || (loading && !this.wasLoading);
+    this.shownTurnCount = conversation.turns.length;
+    history.scrollTop = grew || nearBottom ? history.scrollHeight : scrollTop;
 
-    this.renderInputRow(container, loading);
+    this.updateComposer(loading);
+    this.restoreUnanswered(loading);
     // An answer just finished: a follow-up is likely, so keep claude ready.
-    // Merely opening the panel (or Obsidian restoring it at launch) doesn't
-    // start anything -- that waits until the question box is focused.
     if (this.wasLoading && !loading) this.schedulePrewarm(PREWARM_AFTER_RENDER_MS);
     this.wasLoading = loading;
   };
 
-  /** Asks the plugin to start claude ahead of the next question, for the
-   *  scope currently typed. Debounced: typing a folder name shouldn't start
-   *  a process per keystroke. */
-  private schedulePrewarm(delayMs: number): void {
-    if (this.prewarmTimer !== null) window.clearTimeout(this.prewarmTimer);
-    this.prewarmTimer = window.setTimeout(() => {
-      this.prewarmTimer = null;
-      void this.plugin.prewarm(this.normalizedScope());
-    }, delayMs);
+  private clearTurns(): void {
+    for (const turn of this.turns.values()) {
+      this.removeChild(turn.component);
+      for (const range of turn.ranges.values()) this.sourced?.delete(range);
+    }
+    this.turns.clear();
+    this.focused?.clear();
   }
 
-  private normalizedScope(): string | null {
-    return this.draftScopePath.trim().replace(/^\/+|\/+$/g, "") || null;
-  }
-
-  /** Live "how far along is it" status while a query is running, built from
-   *  ConversationStore's progress state (populated turn-by-turn as the
-   *  stream-json log arrives -- see queryVault.ts's runVaultQuery). Falls
-   *  back to a generic message before the first assistant turn has streamed
-   *  in yet (there's always a brief gap while claude starts up). */
-  private renderProgress(container: HTMLElement): void {
-    const progress = this.plugin.conversationStore.getProgress();
-    const wrapper = container.createDiv({ cls: "cited-status cited-progress" });
-
-    if (this.livePhase !== "searching") {
-      wrapper.createDiv({
-        cls: "cited-progress-label",
-        text: this.livePhase === "writing" ? "Writing the answer…" : "Attaching sources…",
+  private buildEmptyState(): HTMLElement {
+    const el = createDiv({ cls: "cited-empty" });
+    el.createDiv({ cls: "cited-empty-title", text: "Ask your notes" });
+    el.createEl("p", {
+      text: "Answers come with the passages they rest on. Every source is checked against what Claude actually read, and anything it couldn't back up is marked.",
+    });
+    const examples = el.createDiv({ cls: "cited-empty-examples" });
+    for (const example of EXAMPLE_QUESTIONS) {
+      const button = examples.createEl("button", { cls: "cited-example", text: example, attr: { type: "button" } });
+      button.addEventListener("click", () => {
+        this.inputEl.value = example;
+        this.inputEl.focus();
+        const gap = example.indexOf("…");
+        if (gap !== -1) this.inputEl.setSelectionRange(gap, gap + 1);
       });
-      return;
+    }
+    el.createEl("p", { cls: "cited-empty-hint", text: "Use the folder field below to ask about one folder only." });
+    return el;
+  }
+
+  private buildError(error: string): HTMLElement {
+    const el = createDiv({ cls: "cited-error" });
+    el.createDiv({ cls: "cited-error-text", text: error });
+    if (this.plugin.conversationStore.getUnanswered()) {
+      const retry = el.createEl("button", { cls: "cited-btn", text: "Try again", attr: { type: "button" } });
+      retry.addEventListener("click", () => this.plugin.conversationStore.retry());
+    }
+    return el;
+  }
+
+  private renderedTurn(turn: CitedAnswer): RenderedTurn {
+    const cached = this.turns.get(turn.turnId);
+    if (cached) return cached;
+
+    const component = new Component();
+    this.addChild(component);
+    const rendered: RenderedTurn = { el: createDiv({ cls: "cited-turn" }), component, ranges: new Map() };
+    this.turns.set(turn.turnId, rendered);
+    const el = rendered.el;
+
+    this.renderTurnMeta(el, turn.scopePath, turn.context);
+    el.createDiv({ cls: "cited-turn-question", text: turn.question });
+    const answerEl = el.createDiv({ cls: "cited-turn-answer" });
+    if (turn.partial) {
+      el.createDiv({
+        cls: "cited-turn-note",
+        text: "Claude ran out of search turns, so this answer is based on what it had found by then. Raise “Max search turns” in settings for a fuller search.",
+      });
+    }
+    const footer = el.createDiv({ cls: "cited-turn-footer" });
+    const summary = footer.createDiv({ cls: "cited-turn-summary" });
+    this.renderTurnActions(footer.createDiv({ cls: "cited-turn-actions" }), turn);
+    if (turn.steps?.length) this.renderTrail(el, turn.steps);
+    if (this.plugin.settings.showTimings && turn.timings) {
+      el.createDiv({ cls: "cited-turn-timings", text: formatTimings(turn.timings) });
     }
 
-    if (!progress) {
-      wrapper.createDiv({ cls: "cited-progress-label", text: "Starting search…" });
+    const numbers = claimNumbers(turn);
+    void MarkdownRenderer.render(this.app, turn.answer, answerEl, "", component).then(() => {
+      const decorated = decorateAnswer(answerEl, turn, numbers, {
+        onActivate: (claimId) => {
+          this.popover.hide();
+          this.plugin.conversationStore.focusClaim(claimId);
+          this.flashClaim(claimId);
+        },
+        onHover: (claimId, marker) => {
+          const claim = turn.claims.find((c) => c.id === claimId);
+          if (claim) this.popover.scheduleShow(marker, claim, numbers.get(claimId) ?? 0);
+        },
+        onHoverEnd: () => this.popover.scheduleHide(),
+      });
+      rendered.ranges = decorated.ranges;
+      for (const range of decorated.ranges.values()) this.sourced?.add(range);
+      this.renderSummary(summary, turn, decorated.coverage);
+    });
+    return rendered;
+  }
+
+  private renderTurnMeta(el: HTMLElement, scopePath: string | null, context: QuestionContext | undefined): void {
+    if (!scopePath && !context) return;
+    const meta = el.createDiv({ cls: "cited-turn-meta" });
+    if (scopePath) meta.createSpan({ cls: "cited-chip", text: `in ${scopePath}` });
+    if (context) meta.createSpan({ cls: "cited-chip", text: contextLabel(context) });
+  }
+
+  /** "6 of 9 sentences sourced · 12 quoted · 3 inferred · 1 quote not
+   *  found · 6 files": how much of the answer is backed, at a glance. */
+  private renderSummary(el: HTMLElement, turn: CitedAnswer, coverage: { covered: number; total: number }): void {
+    el.empty();
+    if (turn.claims.length === 0) {
+      el.addClass("is-warning");
+      el.setText(turn.droppedClaims ? "No sources: Claude's citations didn't check out against what it read." : "No sources: nothing in this answer is backed by a note.");
       return;
     }
-
-    // Claude's own turn accounting doesn't map 1:1 to one stream-json
-    // "assistant" event per turn (a single turn can involve several), so the
-    // raw turn count can run past maxTurns while the query is still
-    // genuinely in progress. A percentage that's clamped at 100% for that
-    // whole remaining stretch reads as frozen/stuck even though it isn't --
-    // instead, once we're past the point our own count stops being a
-    // reliable fraction, drop the percentage entirely and lean on the tool
-    // description (which keeps changing turn-by-turn regardless) as the
-    // "still actively working" signal instead of a stalled number.
-    const overBudget = progress.turn > progress.maxTurns;
-    const percent = Math.min(99, Math.round((progress.turn / progress.maxTurns) * 100));
-    const bar = wrapper.createDiv({ cls: "cited-progress-bar" });
-    const fill = bar.createDiv({ cls: "cited-progress-bar-fill" });
-    fill.style.width = `${percent}%`;
-    fill.toggleClass("is-wrapping-up", overBudget);
-    wrapper.createDiv({
-      cls: "cited-progress-label",
-      text: overBudget ? `Wrapping up — ${progress.label}` : `${percent}% — ${progress.label}`,
+    const tally = tallyCitations(turn);
+    const parts: Array<{ text: string; cls?: string; help?: string }> = [];
+    if (coverage.total > 0) {
+      parts.push({
+        text: `${coverage.covered} of ${plural(coverage.total, "sentence")} sourced`,
+        cls: coverage.covered < coverage.total ? "is-partial" : undefined,
+        help: "Underlined text is backed by a source; the rest isn't.",
+      });
+    }
+    if (tally.quoted) parts.push({ text: `${tally.quoted} quoted` });
+    if (tally.inferred) parts.push({ text: `${tally.inferred} inferred` });
+    if (tally.notFound) parts.push({ text: `${tally.notFound} quote${tally.notFound === 1 ? "" : "s"} not found`, cls: "is-warning" });
+    parts.push({ text: plural(tally.files, "file") });
+    if (turn.droppedClaims) {
+      parts.push({
+        text: `${plural(turn.droppedClaims, "claim")} dropped`,
+        cls: "is-warning",
+        help: "Claude cited notes it never opened (or outside the folder) for these; they were removed.",
+      });
+    }
+    parts.forEach((part, i) => {
+      if (i > 0) el.appendText(" · ");
+      const span = el.createSpan({ text: part.text, cls: part.cls });
+      if (part.help) span.setAttribute("aria-label", part.help);
     });
   }
 
-  /** The question being answered, shown as soon as it's asked, with the
-   *  answer filling in below it as Claude writes it. */
-  private renderPendingTurn(container: HTMLElement, pending: PendingTurn): void {
-    const turnEl = container.createDiv({ cls: "cited-turn is-pending" });
-    if (pending.scopePath) {
-      turnEl.createDiv({ cls: "cited-badge cited-badge-scope", text: `in ${pending.scopePath}` });
+  private renderTurnActions(el: HTMLElement, turn: CitedAnswer): void {
+    const run = (action: () => Promise<void>, what: string) => () =>
+      void action().catch((err: unknown) => new Notice(`Cited: ${what} failed: ${errorMessage(err)}`));
+    iconButton(el, "copy", "Copy with sources").addEventListener("click", run(() => copyAnswerWithCitations(this.app, turn), "copy"));
+    iconButton(el, "text-cursor-input", "Insert into the last note at the cursor").addEventListener(
+      "click",
+      run(() => insertAnswerAtCursor(this.app, turn), "insert")
+    );
+    iconButton(el, "file-plus-2", "Export to a new note").addEventListener(
+      "click",
+      run(() => exportAnswerToNote(this.app, turn, this.plugin.settings.citationsFolder), "export")
+    );
+  }
+
+  /** The searches and reads behind an answer, collapsed by default. */
+  private renderTrail(el: HTMLElement, steps: string[]): void {
+    const details = el.createEl("details", { cls: "cited-trail" });
+    details.createEl("summary", { text: `How Claude searched (${plural(steps.length, "step")})` });
+    const list = details.createEl("ol");
+    for (const step of steps) list.createEl("li", { text: step });
+  }
+
+  /** Underlines one claim more strongly for a moment and scrolls to it --
+   *  from a marker click, or a claim picked in the sources panel. */
+  private flashClaim(claimId: string): Range | null {
+    let range: Range | null = null;
+    for (const turn of this.turns.values()) range = turn.ranges.get(claimId) ?? range;
+    if (!range || !this.focused) return range;
+    this.focused.clear();
+    this.focused.add(range);
+    if (this.focusTimer !== null) window.clearTimeout(this.focusTimer);
+    this.focusTimer = window.setTimeout(() => this.focused?.clear(), FOCUS_HIGHLIGHT_MS);
+    return range;
+  }
+
+  private revealClaim = (claimId: string): void => {
+    const range = this.flashClaim(claimId);
+    const target = range?.startContainer.parentElement;
+    target?.scrollIntoView({ behavior: "smooth", block: "center" });
+  };
+
+  // ---- The question being answered ----
+
+  private pendingTurnEl(question: string, scopePath: string | null, context: QuestionContext | undefined): HTMLElement {
+    if (this.pendingEl) return this.pendingEl;
+    const el = createDiv({ cls: "cited-turn is-pending" });
+    this.renderTurnMeta(el, scopePath, context);
+    el.createDiv({ cls: "cited-turn-question", text: question });
+    this.liveAnswerEl = el.createDiv({ cls: "cited-turn-answer" });
+    this.progressEl = el.createDiv({ cls: "cited-progress" });
+    this.pendingEl = el;
+    return el;
+  }
+
+  /** Live status while a question runs: an indeterminate bar (a turn count
+   *  against the limit says little about how long is left), what Claude is
+   *  doing now, and its last few steps. */
+  private renderProgress = (): void => {
+    const el = this.progressEl;
+    const pending = this.plugin.conversationStore.getPending();
+    if (!el || !pending) return;
+    const history = this.historyEl;
+    const nearBottom = history.scrollHeight - history.scrollTop - history.clientHeight < 48;
+    el.empty();
+    this.buildProgress(el, pending.steps, pending.context !== undefined);
+    if (nearBottom) history.scrollTop = history.scrollHeight;
+  };
+
+  private buildProgress(el: HTMLElement, steps: string[], hasContext: boolean): void {
+    const head = el.createDiv({ cls: "cited-progress-head" });
+    const progress = this.plugin.conversationStore.getProgress();
+    let label: string;
+    if (this.livePhase === "writing") label = "Writing the answer…";
+    else if (this.livePhase === "citations") label = "Checking sources…";
+    else if (!progress) label = hasContext || this.plugin.settings.preloadNotes ? "Gathering likely notes…" : "Starting…";
+    else label = `Searching your notes · turn ${progress.turn}`;
+    head.createSpan({ cls: "cited-progress-label", text: label });
+    const stop = head.createEl("button", { cls: "cited-btn", text: "Stop", attr: { type: "button" } });
+    stop.addEventListener("click", () => this.plugin.conversationStore.stop());
+
+    el.createDiv({ cls: "cited-progress-bar" }).createDiv({ cls: "cited-progress-bar-fill" });
+
+    if (this.livePhase === "searching" && steps.length) {
+      const list = el.createEl("ul", { cls: "cited-progress-steps" });
+      const shown = steps.slice(-LIVE_STEPS_SHOWN);
+      if (steps.length > shown.length) list.createEl("li", { cls: "is-more", text: `${steps.length - shown.length} earlier steps` });
+      for (const step of shown) list.createEl("li", { text: step });
     }
-    turnEl.createDiv({ cls: "cited-turn-question", text: pending.question });
-    if (!this.liveAnswerEl) this.liveAnswerEl = createDiv({ cls: "cited-turn-answer cited-turn-answer-live" });
-    turnEl.appendChild(this.liveAnswerEl);
-    this.scheduleLiveRender();
   }
 
   private onStream = (): void => {
@@ -232,11 +461,8 @@ export class ChatView extends ItemView {
     if (!pending) return;
     const { phase } = visibleAnswerText(pending.answerText);
     if (phase !== this.livePhase) {
-      // Rare (searching -> writing -> sources): worth a full re-render for
-      // the progress label; the live answer element is re-attached as is.
       this.livePhase = phase;
-      this.render();
-      return;
+      this.renderProgress();
     }
     this.scheduleLiveRender();
   };
@@ -270,126 +496,165 @@ export class ChatView extends ItemView {
     }
 
     const history = this.historyEl;
-    const nearBottom = history ? history.scrollHeight - history.scrollTop - history.clientHeight < 48 : false;
+    const nearBottom = history.scrollHeight - history.scrollTop - history.clientHeight < 48;
     el.replaceChildren(...Array.from(staging.childNodes));
     if (this.liveComponent) this.removeChild(this.liveComponent);
     this.liveComponent = component;
-    if (history && nearBottom) history.scrollTop = history.scrollHeight;
+    if (nearBottom) history.scrollTop = history.scrollHeight;
   }
 
-  private resetLiveAnswer(): void {
+  private resetLive(): void {
     if (this.liveRenderTimer !== null) window.clearTimeout(this.liveRenderTimer);
     this.liveRenderTimer = null;
     if (this.liveComponent) this.removeChild(this.liveComponent);
     this.liveComponent = null;
+    this.pendingEl = null;
     this.liveAnswerEl = null;
+    this.progressEl = null;
     this.liveRenderedText = "";
     this.liveRenderSeq++;
     this.livePhase = "searching";
   }
 
-  private renderTurn(container: HTMLElement, turn: CitedAnswer): void {
-    const turnEl = container.createDiv({ cls: "cited-turn" });
-    if (turn.scopePath) {
-      turnEl.createDiv({ cls: "cited-badge cited-badge-scope", text: `in ${turn.scopePath}` });
-    }
-    turnEl.createDiv({ cls: "cited-turn-question", text: turn.question });
+  // ---- Composer ----
 
-    const answerEl = turnEl.createDiv({ cls: "cited-turn-answer" });
-    void MarkdownRenderer.render(this.app, turn.answer, answerEl, "", this).then(() => {
-      insertDomMarkers(answerEl, turn.claims, (claimId) => this.plugin.conversationStore.focusClaim(claimId));
-    });
+  private buildComposer(composer: HTMLElement): void {
+    this.contextRow = composer.createDiv({ cls: "cited-context-row" });
+    this.renderContextRow();
 
-    if (this.plugin.settings.showTimings && turn.timings) {
-      turnEl.createDiv({ cls: "cited-turn-timings", text: formatTimings(turn.timings) });
-    }
-
-    if (turn.claims.length > 0) {
-      const actions = turnEl.createDiv({ cls: "cited-turn-actions" });
-      actions
-        .createEl("button", { text: "Export to note", cls: "cited-btn-accent" })
-        .addEventListener("click", () => {
-          void exportAnswerToNote(this.app, turn, this.plugin.settings.citationsFolder).catch((err: unknown) => {
-            new Notice(`Cited: export failed: ${errorMessage(err)}`);
-          });
-        });
-    }
-  }
-
-  private renderInputRow(container: HTMLElement, loading: boolean): void {
-    const scopeRow = container.createDiv({ cls: "cited-chat-scope-row" });
-    scopeRow.createSpan({ cls: "cited-chat-scope-label", text: "Search in" });
-    const scopeInput = scopeRow.createEl("input", {
-      cls: "cited-chat-scope-input",
-      attr: { type: "text", placeholder: "Entire vault" },
-    });
-    scopeInput.value = this.draftScopePath;
-    scopeInput.disabled = loading;
-    scopeInput.addEventListener("input", () => {
-      this.draftScopePath = scopeInput.value;
-      this.schedulePrewarm(PREWARM_AFTER_TYPING_MS);
-    });
-    new FolderSuggest(this.app, scopeInput);
-
-    // Quick model switch: changes the same setting as Settings > Model, so
-    // it sticks for later questions too.
-    const modelSelect = scopeRow.createEl("select", { cls: "cited-chat-model-select dropdown", attr: { "aria-label": "Model" } });
-    const current = this.plugin.settings.model;
-    const options = current in MODEL_OPTIONS ? MODEL_OPTIONS : { ...MODEL_OPTIONS, [current]: current };
-    for (const [value, label] of Object.entries(options)) {
-      modelSelect.createEl("option", { value, text: label.split(":")[0] ?? label });
-    }
-    modelSelect.value = current;
-    modelSelect.disabled = loading;
-    modelSelect.addEventListener("change", () => {
-      this.plugin.settings.model = modelSelect.value;
-      void this.plugin.saveSettings();
-      this.schedulePrewarm(PREWARM_AFTER_RENDER_MS);
-    });
-
-    const row = container.createDiv({ cls: "cited-chat-input-row" });
-    const input = row.createEl("textarea", {
-      cls: "cited-chat-input",
-      attr: { rows: "2", placeholder: "Ask a question about your vault…" },
-    });
-    input.value = this.draftText;
-    input.disabled = loading;
-    input.addEventListener("input", () => {
-      this.draftText = input.value;
+    const row = composer.createDiv({ cls: "cited-input-row" });
+    this.inputEl = row.createEl("textarea", {
+      cls: "cited-input",
+      attr: { rows: "2", placeholder: "Ask a question about your notes…", "aria-label": "Question" },
     });
     // Reaching for the question box is the signal to get claude ready: it
     // starts while the question is being typed.
-    input.addEventListener("focus", () => this.schedulePrewarm(0));
-    input.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && !e.shiftKey) {
+    this.inputEl.addEventListener("focus", () => this.schedulePrewarm(0));
+    this.inputEl.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
         e.preventDefault();
         this.submit();
+      } else if (e.key === "Escape" && this.plugin.conversationStore.isLoading()) {
+        e.preventDefault();
+        this.plugin.conversationStore.stop();
       }
     });
-    this.inputEl = input;
+    this.sendBtn = row.createEl("button", { cls: "cited-send mod-cta", attr: { type: "button" } });
+    this.sendBtn.addEventListener("click", () => {
+      if (this.plugin.conversationStore.isLoading()) this.plugin.conversationStore.stop();
+      else this.submit();
+    });
 
-    const askBtn = row.createEl("button", { text: "Ask", cls: "cited-btn-solid" });
-    askBtn.disabled = loading;
-    askBtn.addEventListener("click", () => this.submit());
+    const options = composer.createDiv({ cls: "cited-options" });
+    const scope = options.createDiv({ cls: "cited-scope" });
+    setIcon(scope.createSpan({ cls: "cited-scope-icon", attr: { "aria-hidden": "true" } }), "folder");
+    this.scopeInput = scope.createEl("input", {
+      cls: "cited-scope-input",
+      attr: { type: "text", placeholder: "Whole vault", "aria-label": "Search in folder" },
+    });
+    this.scopeInput.addEventListener("input", () => {
+      this.updateScopeClear();
+      this.schedulePrewarm(PREWARM_AFTER_TYPING_MS);
+    });
+    new FolderSuggest(this.app, this.scopeInput);
+    this.scopeClear = iconButton(scope, "x", "Search the whole vault", "cited-scope-clear");
+    this.scopeClear.addEventListener("click", () => this.setScope(""));
+    iconButton(options, "locate", "Search the current note's folder").addEventListener("click", () => {
+      const file = this.app.workspace.getMostRecentLeaf()?.view;
+      const current = file && "file" in file ? (file as { file: TFile | null }).file : this.app.workspace.getActiveFile();
+      if (!current) {
+        new Notice("Cited: open a note first.");
+        return;
+      }
+      this.setScope(current.parent && !current.parent.isRoot() ? current.parent.path : "");
+    });
+    this.updateScopeClear();
+
+    // Quick model switch: the same setting as Settings > Model.
+    this.modelSelect = options.createEl("select", { cls: "dropdown cited-model", attr: { "aria-label": "Model" } });
+    this.modelSelect.addEventListener("change", () => {
+      this.plugin.settings.model = this.modelSelect.value;
+      void this.plugin.saveSettings();
+      this.schedulePrewarm(PREWARM_AFTER_RENDER_MS);
+    });
+  }
+
+  private updateScopeClear(): void {
+    this.scopeClear.toggle(this.scopeInput.value.trim() !== "");
+  }
+
+  private renderContextRow(): void {
+    const row = this.contextRow;
+    row.empty();
+    row.toggle(this.context !== null);
+    if (!this.context) return;
+    const chip = row.createDiv({ cls: "cited-chip cited-context-chip" });
+    setIcon(chip.createSpan({ cls: "cited-chip-icon" }), this.context.kind === "note" ? "file-text" : "text-select");
+    chip.createSpan({ text: contextLabel(this.context) });
+    if (this.context.kind === "selection" && this.context.text) chip.setAttribute("aria-label", this.context.text.slice(0, 300));
+    iconButton(chip, "x", "Don't ask about this").addEventListener("click", () => this.setContext(null));
+  }
+
+  private updateComposer(loading: boolean): void {
+    this.scopeInput.disabled = loading;
+    this.modelSelect.disabled = loading;
+    this.sendBtn.empty();
+    this.sendBtn.toggleClass("is-stop", loading);
+    this.sendBtn.setAttribute("aria-label", loading ? "Stop (Esc)" : "Ask (Enter)");
+    setIcon(this.sendBtn, loading ? "square" : "arrow-up");
+
+    const current = this.plugin.settings.model;
+    const options = current in MODEL_OPTIONS ? MODEL_OPTIONS : { ...MODEL_OPTIONS, [current]: current };
+    this.modelSelect.empty();
+    for (const [value, label] of Object.entries(options)) {
+      this.modelSelect.createEl("option", { value, text: label.split(":")[0] ?? label });
+    }
+    this.modelSelect.value = current;
+  }
+
+  /** A failed or stopped question goes back into the box, with its folder
+   *  and context, instead of having to be retyped. */
+  private restoreUnanswered(loading: boolean): void {
+    const request = this.plugin.conversationStore.getUnanswered();
+    if (loading || !request || request === this.restoredRequest) return;
+    this.restoredRequest = request;
+    if (this.inputEl.value.trim()) return;
+    this.inputEl.value = request.question;
+    this.scopeInput.value = request.scopePath ?? "";
+    this.updateScopeClear();
+    this.setContext(request.context ?? null);
+  }
+
+  /** Asks the plugin to start claude ahead of the next question, for the
+   *  scope currently typed. Debounced: typing a folder name shouldn't start
+   *  a process per keystroke. */
+  private schedulePrewarm(delayMs: number): void {
+    if (this.prewarmTimer !== null) window.clearTimeout(this.prewarmTimer);
+    this.prewarmTimer = window.setTimeout(() => {
+      this.prewarmTimer = null;
+      void this.plugin.prewarm(this.normalizedScope());
+    }, delayMs);
+  }
+
+  private normalizedScope(): string | null {
+    return this.scopeInput.value.trim().replace(/^\/+|\/+$/g, "") || null;
   }
 
   private submit(): void {
-    if (this.plugin.conversationStore.isLoading()) return;
-    const question = (this.inputEl?.value ?? "").trim();
+    const store = this.plugin.conversationStore;
+    if (store.isLoading()) return;
+    const question = this.inputEl.value.trim();
     if (!question) return;
     if (this.prewarmTimer !== null) window.clearTimeout(this.prewarmTimer);
     this.prewarmTimer = null;
-    this.draftText = "";
-    void this.plugin.conversationStore.askQuestion(question, this.normalizedScope());
+    this.inputEl.value = "";
+    const context = this.context ?? undefined;
+    this.setContext(null);
+    void store.askQuestion({ question, scopePath: this.normalizedScope(), context });
   }
+}
 
-  private openHistory(): void {
-    const archived = this.plugin.conversationStore.listArchived();
-    new ConversationHistoryModal(
-      this.app,
-      archived,
-      (id) => this.plugin.conversationStore.openConversation(id),
-      (id) => this.plugin.conversationStore.deleteConversation(id)
-    ).open();
-  }
+function contextLabel(context: QuestionContext): string {
+  const name = context.path.split("/").pop() ?? context.path;
+  return context.kind === "note" ? `about ${name}` : `about a passage in ${name}`;
 }

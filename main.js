@@ -38,8 +38,8 @@ __export(main_exports, {
   default: () => CitedPlugin
 });
 module.exports = __toCommonJS(main_exports);
-var import_obsidian8 = require("obsidian");
-var path6 = __toESM(require("path"));
+var import_obsidian11 = require("obsidian");
+var path5 = __toESM(require("path"));
 
 // src/claude/claudeBin.ts
 var import_child_process = require("child_process");
@@ -233,25 +233,40 @@ function extractText(content) {
 function stripLineNumberPrefixes(text) {
   return text.split("\n").map((line) => line.replace(/^\s*\d+\t/, "")).join("\n");
 }
-function splitGrepResultByFile(resultText) {
-  var _a, _b;
+function splitGrepResultByFile(resultText, fileExists) {
+  var _a;
   const linesByFile = /* @__PURE__ */ new Map();
   for (const line of resultText.split("\n")) {
-    const match = line.match(/^(.+?)[:-](\d+)[:-](.*)$/);
-    if (!match)
+    const split = splitGrepLine(line, fileExists);
+    if (!split)
       continue;
-    const file = (_a = match[1]) == null ? void 0 : _a.replace(/^\.\//, "");
-    const content = match[3];
-    if (file === void 0 || content === void 0)
-      continue;
-    const lines = (_b = linesByFile.get(file)) != null ? _b : [];
-    lines.push(content);
-    linesByFile.set(file, lines);
+    const lines = (_a = linesByFile.get(split.file)) != null ? _a : [];
+    lines.push(split.content);
+    linesByFile.set(split.file, lines);
   }
   const byFile = /* @__PURE__ */ new Map();
   for (const [file, lines] of linesByFile)
     byFile.set(file, lines.join("\n"));
   return byFile;
+}
+function splitGrepLine(line, fileExists) {
+  var _a, _b;
+  const candidates = [];
+  const pattern = /([:-])(\d+)([:-])/g;
+  let m;
+  while (m = pattern.exec(line)) {
+    if (m.index === 0)
+      continue;
+    const file = line.slice(0, m.index).replace(/^\.\//, "");
+    if (!file)
+      continue;
+    candidates.push({ file, content: line.slice(m.index + m[0].length), isMatchLine: m[1] === ":" && m[3] === ":" });
+    pattern.lastIndex = m.index + 1;
+  }
+  if (candidates.length === 0)
+    return null;
+  const pick = (_b = (_a = fileExists && candidates.find((c) => fileExists(c.file))) != null ? _a : candidates.find((c) => c.isMatchLine)) != null ? _b : candidates[0];
+  return { file: pick.file, content: pick.content };
 }
 function singleFileTarget(vaultBasePath, cwd, target) {
   const abs = path2.isAbsolute(target) ? target : path2.join(cwd, target);
@@ -271,24 +286,25 @@ function grepLinesWithoutFilename(resultText) {
   }
   return lines.join("\n");
 }
-function describeToolUse(block) {
+function describeToolUse(block, pathLabel = (p) => path2.basename(p)) {
   var _a;
   const name = typeof block.name === "string" ? block.name : "unknown";
   const input = (_a = block.input) != null ? _a : {};
+  const where = typeof input.path === "string" && input.path ? ` in ${pathLabel(input.path)}` : "";
   if (name === "Read" && typeof input.file_path === "string")
-    return `Reading ${path2.basename(input.file_path)}`;
+    return `Read ${pathLabel(input.file_path)}`;
   if (name === "Grep" && typeof input.pattern === "string")
-    return `Searching for "${input.pattern}"`;
+    return `Searched for "${input.pattern}"${where}`;
   if (name === "Glob" && typeof input.pattern === "string")
-    return `Listing files matching "${input.pattern}"`;
-  return `Running ${name}`;
+    return `Listed files matching "${input.pattern}"${where}`;
+  return `Ran ${name}`;
 }
 function describeAssistantEvent(event, turn, maxTurns) {
+  var _a;
   const message = event.message;
   const blocks = Array.isArray(message == null ? void 0 : message.content) ? message.content : [];
-  const toolBlock = blocks.find((b) => (b == null ? void 0 : b.type) === "tool_use");
-  const label = toolBlock ? describeToolUse(toolBlock) : "Reviewing what it's found\u2026";
-  return { turn, maxTurns, label };
+  const steps = blocks.filter((b) => (b == null ? void 0 : b.type) === "tool_use").map((b) => describeToolUse(b));
+  return { turn, maxTurns, label: (_a = steps[steps.length - 1]) != null ? _a : "Reviewing what it found\u2026", steps };
 }
 function parseTranscript(lines, vaultBasePath, cwd, maxTurns) {
   var _a;
@@ -297,6 +313,15 @@ function parseTranscript(lines, vaultBasePath, cwd, maxTurns) {
   let rawAnswer = "";
   let sessionId = null;
   let resultErrorInfo = null;
+  let resultSubtype = null;
+  const steps = [];
+  const exists = (vaultRel) => {
+    try {
+      return (0, import_fs2.statSync)(path2.join(vaultBasePath, vaultRel)).isFile();
+    } catch (e) {
+      return false;
+    }
+  };
   let apiMs = null;
   for (const line of lines) {
     if (!line.trim())
@@ -314,6 +339,7 @@ function parseTranscript(lines, vaultBasePath, cwd, maxTurns) {
           continue;
         const input = (_a = block.input) != null ? _a : {};
         const toolName = typeof block.name === "string" ? block.name : "unknown";
+        steps.push(describeToolUse(block, (p) => toVaultRelative(vaultBasePath, cwd, p) || "."));
         const file = toolName === "Read" && typeof input.file_path === "string" ? toVaultRelative(vaultBasePath, cwd, input.file_path) : null;
         const grepFile = toolName === "Grep" && typeof input.path === "string" ? singleFileTarget(vaultBasePath, cwd, input.path) : null;
         pendingByToolUseId.set(block.id, { toolUseId: block.id, toolName, file, grepFile });
@@ -333,7 +359,7 @@ function parseTranscript(lines, vaultBasePath, cwd, maxTurns) {
               toolCalls.push({ toolUseId: pending.toolUseId, toolName: pending.toolName, file: pending.grepFile, resultText: matchedText });
             continue;
           }
-          for (const [file, matchedText] of splitGrepResultByFile(text)) {
+          for (const [file, matchedText] of splitGrepResultByFile(text, (f) => exists(toVaultRelative(vaultBasePath, cwd, f)))) {
             const vaultRelFile = toVaultRelative(vaultBasePath, cwd, file);
             toolCalls.push({ toolUseId: pending.toolUseId, toolName: pending.toolName, file: vaultRelFile, resultText: matchedText });
           }
@@ -354,15 +380,17 @@ function parseTranscript(lines, vaultBasePath, cwd, maxTurns) {
       if (typeof event.result === "string" && !event.is_error) {
         rawAnswer = event.result;
       } else if (event.subtype === "error_max_turns") {
+        resultSubtype = "error_max_turns";
         resultErrorInfo = `Ran out of search turns before finding a complete answer (limit: ${maxTurns}). Try increasing "Max turns" in Cited's settings, or narrow your question or search scope.`;
       } else {
+        resultSubtype = typeof event.subtype === "string" ? event.subtype : null;
         resultErrorInfo = JSON.stringify(event).slice(0, 2e3);
       }
     } else if (event.type === "system" && typeof event.session_id === "string") {
       sessionId = event.session_id;
     }
   }
-  return { rawAnswer, toolCalls, sessionId, resultErrorInfo, apiMs };
+  return { rawAnswer, toolCalls, sessionId, resultErrorInfo, resultSubtype, steps, apiMs };
 }
 async function testClaudeConnection(claudeBin, authToken) {
   const env = await buildSpawnEnv(authToken);
@@ -417,6 +445,19 @@ async function testClaudeConnection(claudeBin, authToken) {
 }
 
 // src/claude/claudeProcess.ts
+var ClaudeResultError = class extends Error {
+  constructor(message, subtype, partial) {
+    super(message);
+    this.subtype = subtype;
+    this.partial = partial;
+  }
+};
+var QueryCancelledError = class extends Error {
+  constructor() {
+    super("Stopped.");
+  }
+};
+var OUT_OF_TURNS_PROMPT = "You've used all your search turns. Don't use any more tools. Answer the original question now from what you've already found, in exactly the same two-part format (answer, then the citations line and JSON). If what you found only partly answers it, say what's missing.";
 function launchKey(spec) {
   const { resumeSessionId: _ignored, ...rest } = spec;
   return JSON.stringify(rest);
@@ -513,6 +554,12 @@ var ClaudeProcess = class {
 `);
     });
   }
+  /** Abandons the current question (Stop) and shuts the process down: its
+   *  conversation state mid-answer isn't something to build on. */
+  cancel() {
+    this.fail(new QueryCancelledError());
+    this.kill();
+  }
   kill() {
     if (this.exited)
       return;
@@ -559,7 +606,7 @@ var ClaudeProcess = class {
       this.sessionId = result.sessionId;
     if (!result.rawAnswer && result.resultErrorInfo) {
       const hint = AUTH_FAILURE_PATTERN.test(result.resultErrorInfo) ? authTokenHint(this.spec.authToken, true) : "";
-      q.reject(new Error(`Cited: ${result.resultErrorInfo}${hint}`));
+      q.reject(new ClaudeResultError(`Cited: ${result.resultErrorInfo}${hint}`, result.resultSubtype, result));
       return;
     }
     const since = (at) => at === null ? null : at - q.startedAt;
@@ -679,12 +726,44 @@ function queryCwd(vaultBasePath, scopePath) {
   return cwd;
 }
 async function runVaultQuery(options) {
+  var _a;
   const startedAt = Date.now();
-  const { spec, pool } = options;
+  const { spec, pool, signal } = options;
+  if (signal == null ? void 0 : signal.aborted)
+    throw new QueryCancelledError();
   const { process: claude, warm } = pool ? await pool.acquire(spec) : { process: await ClaudeProcess.start(spec), warm: false };
   const prepMs = Date.now() - startedAt;
+  const onAbort = () => claude.cancel();
+  signal == null ? void 0 : signal.addEventListener("abort", onAbort);
   try {
-    const result = await claude.ask(options.prompt, options.callbacks);
+    if (signal == null ? void 0 : signal.aborted)
+      throw new QueryCancelledError();
+    let result;
+    let partial = false;
+    try {
+      result = await claude.ask(options.prompt, options.callbacks);
+    } catch (err) {
+      if (!(err instanceof ClaudeResultError) || err.subtype !== "error_max_turns" || !claude.alive || (signal == null ? void 0 : signal.aborted))
+        throw err;
+      const askedAt = Date.now();
+      const recovery = await claude.ask(OUT_OF_TURNS_PROMPT, options.callbacks);
+      const offset = askedAt - startedAt - prepMs;
+      const shiftBy = (ms) => ms === null ? null : ms + offset;
+      result = {
+        ...recovery,
+        toolCalls: [...err.partial.toolCalls, ...recovery.toolCalls],
+        steps: [...err.partial.steps, ...recovery.steps],
+        sessionId: (_a = recovery.sessionId) != null ? _a : err.partial.sessionId,
+        timings: {
+          ...recovery.timings,
+          totalMs: recovery.timings.totalMs + offset,
+          readyMs: shiftBy(recovery.timings.readyMs),
+          answerStartMs: shiftBy(recovery.timings.answerStartMs),
+          citationsStartMs: shiftBy(recovery.timings.citationsStartMs)
+        }
+      };
+      partial = true;
+    }
     const shift = (ms) => ms === null ? null : ms + prepMs;
     const t = result.timings;
     const timings = {
@@ -697,8 +776,9 @@ async function runVaultQuery(options) {
       warmStart: warm
     };
     console.log("[Cited] query timings", timings);
-    return { ...result, timings };
+    return { ...result, partial, timings };
   } finally {
+    signal == null ? void 0 : signal.removeEventListener("abort", onAbort);
     if (pool)
       pool.release();
     else
@@ -840,7 +920,71 @@ function pickNotes(notes, question, options = DEFAULT_RANK_OPTIONS) {
   return picked;
 }
 
+// src/util/textMatch.ts
+var EQUIVALENTS = {
+  "\u2018": "'",
+  "\u2019": "'",
+  "\u201A": "'",
+  "\u201B": "'",
+  "\u2032": "'",
+  "\u201C": '"',
+  "\u201D": '"',
+  "\u201E": '"',
+  "\u201F": '"',
+  "\u2033": '"',
+  "\u2013": "-",
+  "\u2014": "-",
+  "\u2212": "-",
+  "\u2026": "..."
+};
+function normalizeForMatch(raw) {
+  var _a;
+  let text = "";
+  const map = [];
+  let pendingSpace = -1;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (/\s/.test(ch)) {
+      if (text.length > 0 && pendingSpace < 0)
+        pendingSpace = i;
+      continue;
+    }
+    if (pendingSpace >= 0) {
+      text += " ";
+      map.push(pendingSpace);
+      pendingSpace = -1;
+    }
+    const folded = (_a = EQUIVALENTS[ch]) != null ? _a : ch;
+    for (let k = 0; k < folded.length; k++) {
+      text += folded[k];
+      map.push(i);
+    }
+  }
+  return { text, map };
+}
+function looseIndexOf(haystack, needle, fromIndex = 0) {
+  if (!needle)
+    return null;
+  const exact = haystack.indexOf(needle, fromIndex);
+  if (exact !== -1)
+    return { from: exact, to: exact + needle.length };
+  const h = normalizeForMatch(haystack);
+  const n = normalizeForMatch(needle).text;
+  if (!n)
+    return null;
+  let start = 0;
+  while (start < h.map.length && h.map[start] < fromIndex)
+    start++;
+  const index = h.text.indexOf(n, start);
+  if (index === -1)
+    return null;
+  const from = h.map[index];
+  const to = h.map[index + n.length - 1] + 1;
+  return { from, to };
+}
+
 // src/claude/parseAnswer.ts
+var STORED_CONTEXT_CHARS = 300;
 function prefetchedNotesSection(notes) {
   if (notes.length === 0)
     return "";
@@ -853,11 +997,30 @@ These notes look most relevant and are already loaded for you below (paths are v
 
 ${blocks}`;
 }
-function buildVaultQuestionPrompt(question, scopePath, notes = []) {
+function contextInstruction(context) {
+  if (!context)
+    return "";
+  if (context.kind === "note") {
+    return `
+
+The user is asking about the note "${context.path}" in particular; it's the first note loaded below. Answer about that note first, and bring in other notes only where they add to it.`;
+  }
+  return `
+
+The user is asking about a passage they selected in "${context.path}"; it's loaded below as that note's excerpt. Answer about that passage first, and bring in other notes only where they add to it.`;
+}
+function excludedInstruction(excluded) {
+  if (!excluded || excluded.length === 0)
+    return "";
+  return `
+
+The user has excluded these paths from search; don't read or cite anything in them: ${excluded.map((e) => `"${e}"`).join(", ")}.`;
+}
+function buildVaultQuestionPrompt(question, scopePath, notes = [], options = {}) {
   const scopeInstruction = scopePath ? `
 
 Your search is already restricted to the "${scopePath}" folder -- that's your current working directory, so Glob/Grep with no path argument only look inside it. Don't pass an absolute path or ".." to search outside it.` : "";
-  return `You are answering a question about the user's Obsidian vault (the current working directory). Use the Read, Grep, and Glob tools to search the vault and find the actual notes that answer the question -- don't answer from general knowledge alone if the vault has relevant notes. Never search or cite anything inside the .obsidian folder: it holds app settings and plugin data, not the user's notes.${scopeInstruction}${prefetchedNotesSection(notes)}
+  return `You are answering a question about the user's Obsidian vault (the current working directory). Use the Read, Grep, and Glob tools to search the vault and find the actual notes that answer the question -- don't answer from general knowledge alone if the vault has relevant notes. PDFs in the vault can be read with Read too. Never search or cite anything inside the .obsidian folder: it holds app settings and plugin data, not the user's notes.${scopeInstruction}${excludedInstruction(options.excluded)}${contextInstruction(options.context)}${prefetchedNotesSection(notes)}
 
 Question: ${question}
 
@@ -913,6 +1076,12 @@ function isWithinScope(file, scopePath) {
   const normalizedScope = scopePath.replace(/\/+$/, "");
   return file === normalizedScope || file.startsWith(`${normalizedScope}/`);
 }
+function pageAt(pageStarts, offset) {
+  let page = 0;
+  while (page < pageStarts.length && pageStarts[page] <= offset)
+    page++;
+  return Math.max(1, page);
+}
 function parseVaultAnswer(question, turnId, rawAnswer, toolCalls, scopePath) {
   const parsed = splitAnswer(rawAnswer);
   if (!parsed) {
@@ -932,48 +1101,68 @@ function parseVaultAnswer(question, turnId, rawAnswer, toolCalls, scopePath) {
     if (scopePath && !isWithinScope(call.file, scopePath))
       continue;
     const existing = poolByFile.get(call.file);
-    poolByFile.set(call.file, existing ? `${existing}
-${call.resultText}` : call.resultText);
+    if (!existing) {
+      poolByFile.set(call.file, { text: call.resultText, pageStarts: call.pageStarts });
+    } else if (!existing.pageStarts) {
+      existing.text = `${existing.text}
+${call.resultText}`;
+    }
   }
   if (scopePath) {
     const prefix = `${scopePath.replace(/\/+$/, "")}/`;
-    for (const [file, text] of [...poolByFile]) {
+    for (const [file, entry] of [...poolByFile]) {
       if (!file.startsWith(prefix))
         continue;
       const scopeRelative = file.slice(prefix.length);
       if (scopeRelative && !poolByFile.has(scopeRelative))
-        poolByFile.set(scopeRelative, text);
+        poolByFile.set(scopeRelative, entry);
     }
   }
+  const canonicalPath = (file) => {
+    if (!scopePath)
+      return file;
+    const prefix = `${scopePath.replace(/\/+$/, "")}/`;
+    return file.startsWith(prefix) || !poolByFile.has(`${prefix}${file}`) ? file : `${prefix}${file}`;
+  };
   const rawClaims = Array.isArray(parsed.claims) ? parsed.claims : [];
   const claims = [];
   let claimCounter = 0;
   let citationCounter = 0;
+  let droppedClaims = 0;
   for (const rawClaim of rawClaims) {
-    if (typeof rawClaim.text !== "string")
+    if (typeof rawClaim.text !== "string" || !rawClaim.text.trim())
       continue;
     const rawCitations = Array.isArray(rawClaim.citations) ? rawClaim.citations : [];
     const citations = [];
     for (const rawCitation of rawCitations) {
       if (typeof rawCitation.file !== "string" || typeof rawCitation.excerpt !== "string")
         continue;
-      const sourceText = poolByFile.get(rawCitation.file);
-      if (sourceText === void 0)
+      const entry = poolByFile.get(rawCitation.file);
+      if (entry === void 0)
         continue;
       const excerpt = rawCitation.excerpt.trim();
       if (!excerpt)
         continue;
-      const matchIndex = sourceText.indexOf(excerpt);
-      const verified = matchIndex !== -1;
+      const match = looseIndexOf(entry.text, excerpt);
       const requestedType = rawCitation.type === "inferred" ? "inferred" : "quote";
+      let sourceText = "";
+      let location = null;
+      if (match) {
+        const start = Math.max(0, match.from - STORED_CONTEXT_CHARS);
+        const end = Math.min(entry.text.length, match.to + STORED_CONTEXT_CHARS);
+        sourceText = entry.text.slice(start, end);
+        location = { from: match.from - start, to: match.to - start };
+      }
       citations.push({
-        id: `c${++citationCounter}`,
-        file: rawCitation.file,
-        type: verified ? requestedType : "inferred",
+        id: `${turnId}-c${++citationCounter}`,
+        file: canonicalPath(rawCitation.file),
+        type: match ? requestedType : "inferred",
         excerpt,
         sourceText,
-        location: verified ? { from: matchIndex, to: matchIndex + excerpt.length } : null,
-        verified,
+        location,
+        verified: match !== null,
+        demoted: !match && requestedType === "quote",
+        ...match && entry.pageStarts ? { page: pageAt(entry.pageStarts, match.from) } : {},
         // Stamped in by ConversationStore right after this CitedAnswer is
         // built, using the Obsidian vault API -- this module has no
         // Obsidian dependency and stays that way.
@@ -981,9 +1170,11 @@ ${call.resultText}` : call.resultText);
         stale: false
       });
     }
-    if (citations.length === 0)
+    if (citations.length === 0) {
+      droppedClaims++;
       continue;
-    claims.push({ id: `claim${++claimCounter}`, text: rawClaim.text, citations });
+    }
+    claims.push({ id: `${turnId}-claim${++claimCounter}`, text: rawClaim.text, citations });
   }
   return {
     turnId,
@@ -991,13 +1182,19 @@ ${call.resultText}` : call.resultText);
     answer: parsed.answer,
     claims,
     createdAt: Date.now(),
-    scopePath
+    scopePath,
+    droppedClaims
   };
 }
 
 // src/state/ConversationStore.ts
 var fs = __toESM(require("fs/promises"));
 var path4 = __toESM(require("path"));
+
+// src/model.ts
+function newId(prefix) {
+  return `${prefix}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+}
 
 // src/util/emitter.ts
 var TypedEmitter = class {
@@ -1037,9 +1234,13 @@ var ConversationStore = class extends TypedEmitter {
     this.loading = false;
     this.error = null;
     this.loaded = false;
-    this.turnCounter = 0;
     this.progress = null;
     this.pending = null;
+    /** A question that failed or was stopped: offered back for editing or
+     *  retrying instead of being lost. */
+    this.unanswered = null;
+    this.abort = null;
+    this.writing = Promise.resolve();
     this.current = this.newConversation();
   }
   async load() {
@@ -1056,7 +1257,10 @@ var ConversationStore = class extends TypedEmitter {
       if (!isEnoent(err))
         throw err;
     }
+    const migrated = [this.current, ...this.archived].map((c) => migrateConversation(c)).some(Boolean);
     this.loaded = true;
+    if (migrated)
+      await this.persist();
     this.emit("change");
   }
   getConversation() {
@@ -1076,63 +1280,102 @@ var ConversationStore = class extends TypedEmitter {
   getPending() {
     return this.pending;
   }
-  async askQuestion(question, scopePath = null) {
+  /** The last question that failed or was stopped, if not yet retried. */
+  getUnanswered() {
+    return this.unanswered;
+  }
+  clearUnanswered() {
+    this.unanswered = null;
+  }
+  async askQuestion(request) {
+    if (this.loading)
+      return;
     this.loading = true;
     this.error = null;
+    this.unanswered = null;
     this.progress = null;
-    this.pending = { question, scopePath, answerText: "" };
+    this.pending = { ...request, answerText: "", steps: [] };
+    const abort = new AbortController();
+    this.abort = abort;
     this.emit("change");
-    const turnId = `turn${++this.turnCounter}`;
+    const turnId = newId("t");
     try {
-      const result = await this.runQuery(question, this.current.sessionId, scopePath, {
-        onProgress: (progress) => {
-          this.progress = progress;
-          this.emit("change");
+      const result = await this.runQuery(
+        request,
+        this.current.sessionId,
+        {
+          onProgress: (progress) => {
+            this.progress = progress;
+            if (this.pending)
+              this.pending.steps.push(...progress.steps);
+            this.emit("progress");
+          },
+          onAnswerText: (text) => {
+            if (!this.pending)
+              return;
+            this.pending.answerText = text;
+            this.emit("stream");
+          }
         },
-        onAnswerText: (text) => {
-          if (!this.pending)
-            return;
-          this.pending.answerText = text;
-          this.emit("stream");
-        }
-      });
-      const answer = parseVaultAnswer(question, turnId, result.rawAnswer, result.toolCalls, scopePath);
+        abort.signal
+      );
+      const answer = parseVaultAnswer(request.question, turnId, result.rawAnswer, result.toolCalls, request.scopePath);
       answer.timings = result.timings;
+      answer.steps = result.steps;
+      if (request.context)
+        answer.context = request.context;
+      if (result.partial)
+        answer.partial = true;
       for (const claim of answer.claims) {
-        for (const citation of claim.citations) {
+        for (const citation of claim.citations)
           citation.capturedMtime = this.statMtime(citation.file);
-        }
       }
       this.current.turns.push(answer);
+      this.current.updatedAt = answer.createdAt;
       if (result.sessionId)
         this.current.sessionId = result.sessionId;
-      this.loading = false;
-      this.progress = null;
-      this.pending = null;
+      this.finishQuery();
       await this.persist();
     } catch (err) {
-      this.loading = false;
-      this.progress = null;
-      this.pending = null;
-      this.error = errorMessage(err);
+      this.finishQuery();
+      this.unanswered = request;
+      if (!(err instanceof QueryCancelledError))
+        this.error = errorMessage(err);
     }
     this.emit("change");
   }
+  /** Stops the question being answered. It's offered back in the box. */
+  stop() {
+    var _a;
+    (_a = this.abort) == null ? void 0 : _a.abort();
+  }
+  /** Asks the last failed or stopped question again. */
+  retry() {
+    const request = this.unanswered;
+    if (request)
+      void this.askQuestion(request);
+  }
+  finishQuery() {
+    this.loading = false;
+    this.progress = null;
+    this.pending = null;
+    this.abort = null;
+  }
   async startNewConversation() {
+    if (this.loading)
+      return;
     this.archiveCurrent();
     this.current = this.newConversation();
     this.error = null;
+    this.unanswered = null;
     await this.persist();
     this.emit("change");
   }
   listArchived() {
     return [...this.archived];
   }
-  /** Removes one archived conversation permanently -- there's no undo path
-   *  for this (unlike Terminus's "Recently resolved" list backing its bulk
-   *  actions), so callers are expected to confirm with the user first. A
-   *  no-op if `id` isn't found (e.g. a stale reference from an already
-   *  re-rendered history list). */
+  /** Removes one archived conversation permanently; callers confirm with
+   *  the user first. A no-op if `id` isn't found. */
   async deleteConversation(id) {
     const index = this.archived.findIndex((c) => c.id === id);
     if (index === -1)
@@ -1141,10 +1384,7 @@ var ConversationStore = class extends TypedEmitter {
     await this.persist();
     this.emit("change");
   }
-  /** Wipes every archived conversation. Same no-undo caveat as
-   *  deleteConversation. Deliberately leaves the current live conversation
-   *  untouched -- "clear history" means past conversations, not whatever
-   *  you're actively in the middle of. */
+  /** Wipes every archived conversation; leaves the live one untouched. */
   async clearHistory() {
     if (this.archived.length === 0)
       return;
@@ -1152,13 +1392,11 @@ var ConversationStore = class extends TypedEmitter {
     await this.persist();
     this.emit("change");
   }
-  /** Swaps an archived conversation back in as the live one -- e.g. from a
-   *  history picker -- so the user can keep chatting in it: askQuestion
-   *  resumes using its own stored sessionId, same as any other turn (this
-   *  works even for sessions well older than the immediately-preceding
-   *  one -- verified manually before building this). Whatever was active
-   *  gets archived first if it has any turns, same as starting fresh. */
+  /** Swaps an archived conversation back in as the live one, re-checking
+   *  its sources for edits and deletions made while it was archived. */
   openConversation(id) {
+    if (this.loading)
+      return;
     const index = this.archived.findIndex((c) => c.id === id);
     if (index === -1)
       return;
@@ -1168,31 +1406,74 @@ var ConversationStore = class extends TypedEmitter {
     this.archiveCurrent();
     this.current = reopened;
     this.error = null;
+    this.unanswered = null;
+    this.recheckSources(reopened);
     void this.persist();
     this.emit("change");
+  }
+  /** Re-checks the live conversation's sources against the vault: once
+   *  the vault is ready after start-up, since edits made while Obsidian
+   *  was closed never fired a "modify" event. */
+  recheckCurrentSources() {
+    if (this.recheckSources(this.current)) {
+      void this.persist();
+      this.emit("change");
+    }
   }
   /** Redraws the panels without changing anything -- e.g. after a display
    *  setting changed. */
   refresh() {
     this.emit("change");
   }
-  /** ChatView calls this when an inline marker is clicked; CitedView
-   *  listens for it to scroll to and expand the matching claim. */
+  /** A chat marker was clicked: CitedView scrolls to and expands it. */
   focusClaim(claimId) {
     this.emit("focus-claim", claimId);
   }
-  /** Called from main.ts's vault "modify" listener. Flags every citation
-   *  across the current conversation pointing at `filePath` as stale -- see
-   *  model.ts's Citation.stale doc for what that does (and doesn't) do. */
+  /** A claim was picked in the sources panel: ChatView highlights it. */
+  revealClaim(claimId) {
+    this.emit("reveal-claim", claimId);
+  }
+  /** From the vault "modify" listener: flags the live conversation's
+   *  citations of `filePath` as stale. */
   markFileStale(filePath) {
+    this.updateCitations([this.current], (citation) => {
+      if (citation.file !== filePath || citation.stale)
+        return false;
+      citation.stale = true;
+      return true;
+    });
+  }
+  /** From the vault "delete" listener. */
+  markFileMissing(filePath) {
+    this.updateCitations([this.current], (citation) => {
+      if (citation.file !== filePath || citation.missing)
+        return false;
+      citation.missing = true;
+      return true;
+    });
+  }
+  /** From the vault "rename" listener: follows a moved file (or every file
+   *  in a moved folder) in every conversation, archived ones included. */
+  renameFile(oldPath, newPath) {
+    this.updateCitations([this.current, ...this.archived], (citation) => {
+      if (citation.file === oldPath)
+        citation.file = newPath;
+      else if (citation.file.startsWith(`${oldPath}/`))
+        citation.file = `${newPath}${citation.file.slice(oldPath.length)}`;
+      else
+        return false;
+      citation.missing = false;
+      return true;
+    });
+  }
+  updateCitations(conversations, update) {
     let changed = false;
-    for (const turn of this.current.turns) {
-      for (const claim of turn.claims) {
-        for (const citation of claim.citations) {
-          if (citation.file === filePath && !citation.stale) {
-            citation.stale = true;
-            changed = true;
-          }
+    for (const conversation of conversations) {
+      for (const turn of conversation.turns) {
+        for (const claim of turn.claims) {
+          for (const citation of claim.citations)
+            if (update(citation))
+              changed = true;
         }
       }
     }
@@ -1200,6 +1481,28 @@ var ConversationStore = class extends TypedEmitter {
       void this.persist();
       this.emit("change");
     }
+  }
+  /** Flags citations whose file changed or disappeared since capture.
+   *  True if anything changed. */
+  recheckSources(conversation) {
+    let changed = false;
+    for (const turn of conversation.turns) {
+      for (const claim of turn.claims) {
+        for (const citation of claim.citations) {
+          const mtime = this.statMtime(citation.file);
+          const missing = mtime === null;
+          if (!!citation.missing !== missing) {
+            citation.missing = missing;
+            changed = true;
+          }
+          if (!missing && !citation.stale && citation.capturedMtime !== null && mtime > citation.capturedMtime) {
+            citation.stale = true;
+            changed = true;
+          }
+        }
+      }
+    }
+    return changed;
   }
   archiveCurrent() {
     if (this.current.turns.length === 0)
@@ -1209,61 +1512,312 @@ var ConversationStore = class extends TypedEmitter {
       this.archived.length = MAX_ARCHIVED_CONVERSATIONS;
   }
   newConversation() {
-    return { id: `conv${Date.now()}`, sessionId: null, turns: [], createdAt: Date.now() };
+    return { id: newId("conv"), sessionId: null, turns: [], createdAt: Date.now() };
   }
-  async persist() {
-    await fs.mkdir(path4.dirname(this.logFilePath), { recursive: true });
-    const payload = { current: this.current, archived: this.archived };
-    await fs.writeFile(this.logFilePath, JSON.stringify(payload, null, 2), "utf8");
+  /** Writes are chained so two saves never interleave on disk. */
+  persist() {
+    const payload = JSON.stringify({ current: this.current, archived: this.archived });
+    this.writing = this.writing.catch(() => void 0).then(async () => {
+      await fs.mkdir(path4.dirname(this.logFilePath), { recursive: true });
+      await fs.writeFile(this.logFilePath, payload, "utf8");
+    });
+    return this.writing;
   }
 };
+function migrateConversation(conversation) {
+  var _a;
+  let changed = false;
+  const seenTurnIds = /* @__PURE__ */ new Set();
+  for (const turn of conversation.turns) {
+    if (!/^t[0-9a-z]{9,}$/.test(turn.turnId) || seenTurnIds.has(turn.turnId)) {
+      turn.turnId = newId("t");
+      changed = true;
+    }
+    seenTurnIds.add(turn.turnId);
+    for (const claim of turn.claims) {
+      if (!claim.id.startsWith(`${turn.turnId}-`)) {
+        claim.id = `${turn.turnId}-${claim.id}`;
+        changed = true;
+      }
+      for (const citation of claim.citations) {
+        if (!citation.id.startsWith(`${turn.turnId}-`)) {
+          citation.id = `${turn.turnId}-${citation.id}`;
+          changed = true;
+        }
+        if (trimSourceText(citation))
+          changed = true;
+        const scope = (_a = turn.scopePath) == null ? void 0 : _a.replace(/\/+$/, "");
+        if (scope && !citation.file.startsWith(`${scope}/`)) {
+          citation.file = `${scope}/${citation.file}`;
+          citation.missing = false;
+          changed = true;
+        }
+      }
+    }
+  }
+  if (conversation.updatedAt === void 0 && conversation.turns.length > 0) {
+    conversation.updatedAt = conversation.turns[conversation.turns.length - 1].createdAt;
+    changed = true;
+  }
+  return changed;
+}
+function trimSourceText(citation) {
+  if (!citation.location) {
+    if (!citation.sourceText)
+      return false;
+    citation.sourceText = "";
+    return true;
+  }
+  const { from, to } = citation.location;
+  const start = Math.max(0, from - STORED_CONTEXT_CHARS);
+  const end = Math.min(citation.sourceText.length, to + STORED_CONTEXT_CHARS);
+  if (start === 0 && end === citation.sourceText.length)
+    return false;
+  citation.sourceText = citation.sourceText.slice(start, end);
+  citation.location = { from: from - start, to: to - start };
+  return true;
+}
 
 // src/views/CitedView.ts
-var import_obsidian = require("obsidian");
-var path5 = __toESM(require("path"));
+var import_obsidian3 = require("obsidian");
 
 // src/util/stripMarkdown.ts
 function stripMarkdown(text) {
-  return text.replace(/`([^`]+)`/g, "$1").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/__([^_]+)__/g, "$1").replace(/\*([^*]+)\*/g, "$1").replace(/(?<![a-zA-Z0-9])_([^_]+)_(?![a-zA-Z0-9])/g, "$1").replace(/~~([^~]+)~~/g, "$1").replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2").replace(/\[\[([^\]]+)\]\]/g, "$1").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").trim();
+  return text.replace(/^\s{0,3}#{1,6}\s+/gm, "").replace(/^\s*>\s?/gm, "").replace(/^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/gm, "").replace(/!?\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2").replace(/!?\[\[([^\]]+)\]\]/g, "$1").replace(/!?\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/`([^`]+)`/g, "$1").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/__([^_]+)__/g, "$1").replace(/\*([^*\s][^*]*)\*/g, "$1").replace(/(?<![a-zA-Z0-9])_([^_]+)_(?![a-zA-Z0-9])/g, "$1").replace(/~~([^~]+)~~/g, "$1").replace(/==([^=]+)==/g, "$1").trim();
+}
+
+// src/citations/markers.ts
+function findClaimSpans(text, claims) {
+  const spans = [];
+  let searchFrom = 0;
+  for (const claim of claims) {
+    const raw = claim.text.trim();
+    if (!raw)
+      continue;
+    const stripped = stripMarkdown(raw);
+    const needles = stripped && stripped !== raw ? [raw, stripped] : [raw];
+    let found = null;
+    for (const from of [searchFrom, 0]) {
+      for (const needle of needles) {
+        found = looseIndexOf(text, needle, from);
+        if (found)
+          break;
+      }
+      if (found)
+        break;
+    }
+    if (!found)
+      continue;
+    spans.push({ claim, start: found.from, end: found.to });
+    if (found.from >= searchFrom)
+      searchFrom = found.to;
+  }
+  return spans.sort((a, b) => a.start - b.start);
+}
+var numberCache = /* @__PURE__ */ new WeakMap();
+function claimNumbers(turn) {
+  const cached = numberCache.get(turn);
+  if (cached)
+    return cached;
+  const placed = findClaimSpans(stripMarkdown(turn.answer), turn.claims).map((s) => s.claim.id);
+  const order = [...new Set(placed)];
+  for (const claim of turn.claims)
+    if (!order.includes(claim.id))
+      order.push(claim.id);
+  const numbers = new Map(order.map((id, i) => [id, i + 1]));
+  numberCache.set(turn, numbers);
+  return numbers;
+}
+function buildFootnotedMarkdown(answer, spans, numbers, cite, label = String) {
+  const placed = spans.filter((span) => numbers.has(span.claim.id));
+  const insertAt = (end) => {
+    var _a, _b;
+    return end + ((_b = (_a = /^[*_=~]+/.exec(answer.slice(end))) == null ? void 0 : _a[0].length) != null ? _b : 0);
+  };
+  let body = answer;
+  for (const span of [...placed].sort((a, b) => insertAt(b.end) - insertAt(a.end))) {
+    const at = insertAt(span.end);
+    body = `${body.slice(0, at)}[^${label(numbers.get(span.claim.id))}]${body.slice(at)}`;
+  }
+  const definitions = [...placed].sort((a, b) => numbers.get(a.claim.id) - numbers.get(b.claim.id)).map((span) => `[^${label(numbers.get(span.claim.id))}]: ${span.claim.citations.map(cite).join("; ")}`);
+  return definitions.length > 0 ? `${body}
+
+## Sources
+
+${definitions.join("\n")}
+` : body;
+}
+function citationLine(citation, link) {
+  const excerpt = citation.excerpt.replace(/\s+/g, " ").trim();
+  return `${link} \u2014 "${excerpt}" (${citationKindLabel(citation)})`;
+}
+function citationKindLabel(citation) {
+  if (citation.demoted)
+    return "quote not found";
+  return citation.type === "quote" ? "quoted" : "inferred";
+}
+function sentenceRanges(text) {
+  const ranges = [];
+  const pattern = /[^.!?\n]+(?:[.!?]+|$)/gm;
+  let m;
+  while (m = pattern.exec(text)) {
+    if (m[0].trim().length >= 20)
+      ranges.push({ from: m.index, to: m.index + m[0].length });
+    if (m[0].length === 0)
+      pattern.lastIndex++;
+  }
+  return ranges;
+}
+function sentenceCoverage(text, spans) {
+  const sentences = sentenceRanges(text);
+  const covered = sentences.filter((s) => spans.some((span) => span.start < s.to && span.end > s.from)).length;
+  return { covered, total: sentences.length };
+}
+function tallyCitations(turn) {
+  const citations = turn.claims.flatMap((c) => c.citations);
+  return {
+    quoted: citations.filter((c) => !c.demoted && c.type === "quote").length,
+    inferred: citations.filter((c) => !c.demoted && c.type === "inferred").length,
+    notFound: citations.filter((c) => c.demoted).length,
+    files: new Set(citations.map((c) => c.file)).size
+  };
+}
+
+// src/citations/openCitation.ts
+var import_obsidian = require("obsidian");
+async function locateInFile(app, file, citation) {
+  var _a;
+  const content = await app.vault.cachedRead(file);
+  const passage = citation.location ? citation.sourceText.slice(citation.location.from, citation.location.to) : citation.excerpt;
+  return (_a = looseIndexOf(content, passage)) != null ? _a : passage !== citation.excerpt ? looseIndexOf(content, citation.excerpt) : null;
+}
+async function openCitation(app, citation, newLeaf = false) {
+  const file = app.vault.getAbstractFileByPath(citation.file);
+  if (!(file instanceof import_obsidian.TFile)) {
+    new import_obsidian.Notice(`Cited: "${citation.file}" no longer exists in this vault.`);
+    return;
+  }
+  if (file.extension === "pdf") {
+    await app.workspace.openLinkText(`${file.path}${citation.page ? `#page=${citation.page}` : ""}`, "", newLeaf);
+    return;
+  }
+  const found = await locateInFile(app, file, citation);
+  const content = found ? await app.vault.cachedRead(file) : "";
+  const line = found ? content.slice(0, found.from).split("\n").length - 1 : 0;
+  const leaf = app.workspace.getLeaf(newLeaf);
+  await leaf.openFile(file, { active: true, eState: found ? { line } : void 0 });
+  if (!found) {
+    new import_obsidian.Notice("Cited: the cited passage has changed since; opened the note at the top.");
+    return;
+  }
+  const view = leaf.view;
+  if (!(view instanceof import_obsidian.MarkdownView))
+    return;
+  if (view.getMode() === "source") {
+    const from = view.editor.offsetToPos(found.from);
+    const to = view.editor.offsetToPos(found.to);
+    view.editor.setSelection(from, to);
+    view.editor.scrollIntoView({ from, to }, true);
+  } else {
+    view.setEphemeralState({ line });
+  }
+}
+
+// src/ui/excerpt.ts
+var import_obsidian2 = require("obsidian");
+function dropMarks(text) {
+  return text.replace(/\[\[([^\]|]*)\|/g, "").replace(/\[\[|\]\]/g, "").replace(/\*\*|__|==|~~/g, "").replace(/^#{1,6}\s+/gm, "");
+}
+function renderExcerpt(container, citation, context) {
+  const el = container.createDiv({ cls: "cited-excerpt" });
+  if (!citation.location) {
+    el.setText(dropMarks(citation.excerpt));
+    return el;
+  }
+  const { from, to } = citation.location;
+  const text = citation.sourceText;
+  const start = Math.max(0, from - context);
+  const end = Math.min(text.length, to + context);
+  const before = `${start > 0 ? "\u2026" : ""}${dropMarks(text.slice(start, from))}`;
+  const after = `${dropMarks(text.slice(to, end))}${end < text.length ? "\u2026" : ""}`;
+  if (before)
+    el.appendText(before);
+  el.createSpan({ cls: "cited-excerpt-highlight", text: dropMarks(text.slice(from, to)) });
+  if (after)
+    el.appendText(after);
+  return el;
+}
+var BADGE_HELP = {
+  quoted: "Found word for word in the note Claude read.",
+  inferred: "A paraphrase or synthesis of the passage, not a word-for-word quote.",
+  "quote not found": "Claude called this a quote, but it isn't in what Claude read. Check it before relying on it."
+};
+function renderBadges(container, citation) {
+  var _a;
+  const kind = citationKindLabel(citation);
+  const cls = kind === "quoted" ? "is-quote" : kind === "inferred" ? "is-inferred" : "is-not-found";
+  badge(container, cls, kind, (_a = BADGE_HELP[kind]) != null ? _a : "");
+  if (citation.missing)
+    badge(container, "is-warning", "deleted", "This note has been deleted or moved out of the vault since.");
+  else if (citation.stale)
+    badge(container, "is-warning", "changed", "This note has been edited since it was cited; the passage may differ now.");
+}
+function badge(container, cls, text, help) {
+  const el = container.createSpan({ cls: `cited-badge ${cls}`, text });
+  el.setAttribute("aria-label", help);
+}
+function iconButton(container, icon, label, cls = "") {
+  const button = container.createEl("button", { cls: `cited-icon-btn clickable-icon ${cls}`.trim(), attr: { "aria-label": label, type: "button" } });
+  (0, import_obsidian2.setIcon)(button, icon);
+  return button;
 }
 
 // src/views/CitedView.ts
 var CITED_VIEW_TYPE = "cited-results";
-var CitedView = class extends import_obsidian.ItemView {
+var EXCERPT_CONTEXT = 160;
+function disclosure(button, body, expanded) {
+  button.setAttribute("aria-expanded", String(expanded));
+  button.toggleClass("is-expanded", expanded);
+  body.toggle(expanded);
+}
+var CitedView = class extends import_obsidian3.ItemView {
   constructor(leaf, plugin) {
     super(leaf);
     this.plugin = plugin;
-    // Persisted across re-renders (this view fully rebuilds its DOM on every
-    // store "change", same as Terminus's PendingChangesView) so an unrelated
-    // event -- a new turn, a staleness update from an unrelated file edit --
-    // doesn't silently re-collapse a row the user had opened. Without this,
-    // every store "change" would reset a per-row closure-local `expanded`
-    // boolean back to false on rebuild.
+    // Persisted across re-renders (the panel rebuilds its DOM on every store
+    // "change") so an unrelated event doesn't re-collapse what the user
+    // opened. Ids are unique across turns, so these never clash.
     this.expandedClaimIds = /* @__PURE__ */ new Set();
     this.expandedCitationIds = /* @__PURE__ */ new Set();
-    // Turn sections default open (matching Terminus's terminal groups), so
-    // this tracks the exception -- turns the user explicitly collapsed --
-    // rather than which ones are open.
+    /** Turn sections default open; this tracks the ones collapsed. */
     this.collapsedTurnIds = /* @__PURE__ */ new Set();
     this.handleFocusClaim = (claimId) => {
       this.expandedClaimIds.add(claimId);
+      const turn = this.plugin.conversationStore.getConversation().turns.find((t) => t.claims.some((c) => c.id === claimId));
+      if (turn)
+        this.collapsedTurnIds.delete(turn.turnId);
       this.render();
       const row = this.contentEl.querySelector(`[data-claim-id="${CSS.escape(claimId)}"]`);
       row == null ? void 0 : row.scrollIntoView({ behavior: "smooth", block: "center" });
+      row == null ? void 0 : row.addClass("is-flashing");
+      window.setTimeout(() => row == null ? void 0 : row.removeClass("is-flashing"), 1500);
     };
     this.render = () => {
       const container = this.contentEl;
+      const scrollTop = container.scrollTop;
       container.empty();
       container.addClass("cited-view");
       const conversation = this.plugin.conversationStore.getConversation();
       const turnsWithClaims = conversation.turns.filter((t) => t.claims.length > 0);
       if (turnsWithClaims.length === 0) {
-        container.createDiv({ cls: "cited-status", text: "No grounded citations yet -- ask Cited a question." });
+        const empty = container.createDiv({ cls: "cited-empty" });
+        empty.createDiv({ cls: "cited-empty-title", text: "Sources" });
+        empty.createEl("p", { text: "The passages behind each answer show up here, grouped by the claim they support." });
         return;
       }
-      for (const turn of turnsWithClaims) {
+      for (const turn of turnsWithClaims)
         this.renderTurn(container, turn);
-      }
+      container.scrollTop = scrollTop;
     };
   }
   getViewType() {
@@ -1284,373 +1838,298 @@ var CitedView = class extends import_obsidian.ItemView {
     this.plugin.conversationStore.off("change", this.render);
     this.plugin.conversationStore.off("focus-claim", this.handleFocusClaim);
   }
-  /** Same collapsible-group idiom as Terminus's per-terminal groups in
-   *  PendingChangesView (chevron + header + hidden list, default open) --
-   *  one section per question, so a long-running conversation doesn't turn
-   *  into one giant undifferentiated citation list. */
+  /** One collapsible section per question, so a long conversation doesn't
+   *  turn into one undifferentiated list. */
   renderTurn(container, turn) {
-    const collapsed = this.collapsedTurnIds.has(turn.turnId);
-    const section = container.createDiv({ cls: "cited-turn-section" });
-    const header = section.createDiv({ cls: "cited-turn-section-header" });
-    const chevron = header.createEl("span", { cls: "cited-chevron", text: collapsed ? "\u25B8" : "\u25BE" });
-    const headerText = header.createDiv({ cls: "cited-turn-section-text" });
-    headerText.createDiv({ cls: "cited-turn-section-question", text: turn.question });
-    const citationCount = turn.claims.reduce((sum, c) => sum + c.citations.length, 0);
-    const fileCount = new Set(turn.claims.flatMap((c) => c.citations.map((cit) => cit.file))).size;
-    const scopeSuffix = turn.scopePath ? ` \xB7 in ${turn.scopePath}` : "";
-    headerText.createDiv({
-      cls: "cited-turn-section-meta",
-      text: `${citationCount} ${citationCount === 1 ? "reference" : "references"} \xB7 ${fileCount} ${fileCount === 1 ? "file" : "files"}${scopeSuffix}`
+    var _a;
+    const expanded = !this.collapsedTurnIds.has(turn.turnId);
+    const section = container.createDiv({ cls: "cited-section" });
+    const header = section.createEl("button", { cls: "cited-section-header", attr: { type: "button" } });
+    (0, import_obsidian3.setIcon)(header.createSpan({ cls: "cited-chevron" }), "chevron-right");
+    const text = header.createDiv({ cls: "cited-section-text" });
+    text.createDiv({ cls: "cited-section-question", text: turn.question });
+    const citations = turn.claims.flatMap((c) => c.citations);
+    const fileCount = new Set(citations.map((c) => c.file)).size;
+    const meta = [
+      `${turn.claims.length} ${turn.claims.length === 1 ? "claim" : "claims"}`,
+      `${fileCount} ${fileCount === 1 ? "file" : "files"}`,
+      ...turn.scopePath ? [`in ${turn.scopePath}`] : []
+    ];
+    text.createDiv({ cls: "cited-section-meta", text: meta.join(" \xB7 ") });
+    const list = section.createDiv({ cls: "cited-claims" });
+    const numbers = claimNumbers(turn);
+    const ordered = [...turn.claims].sort((a, b) => {
+      var _a2, _b;
+      return ((_a2 = numbers.get(a.id)) != null ? _a2 : 0) - ((_b = numbers.get(b.id)) != null ? _b : 0);
     });
-    const list = section.createDiv({ cls: "cited-claims-list" });
-    list.toggle(!collapsed);
-    for (const claim of turn.claims) {
-      this.renderClaim(list, claim);
-    }
+    for (const claim of ordered)
+      this.renderClaim(list, claim, (_a = numbers.get(claim.id)) != null ? _a : 0);
+    disclosure(header, list, expanded);
     header.addEventListener("click", () => {
-      const willBeCollapsed = !this.collapsedTurnIds.has(turn.turnId);
-      if (willBeCollapsed)
-        this.collapsedTurnIds.add(turn.turnId);
-      else
+      const next = this.collapsedTurnIds.has(turn.turnId);
+      if (next)
         this.collapsedTurnIds.delete(turn.turnId);
-      list.toggle(!willBeCollapsed);
-      chevron.setText(willBeCollapsed ? "\u25B8" : "\u25BE");
+      else
+        this.collapsedTurnIds.add(turn.turnId);
+      disclosure(header, list, next);
     });
   }
-  /** Same three-part collapsible idiom as Terminus's PendingChangesView
-   *  (chevron + hidden body + toggle-on-click), reused here for a
-   *  claim -> its contributing files, and again inside renderCitation for
-   *  file -> its highlighted excerpt. */
-  renderClaim(list, claim) {
+  /** A claim expands to its sources; expanding it also points it out in
+   *  the answer. */
+  renderClaim(list, claim, n) {
     const expanded = this.expandedClaimIds.has(claim.id);
     const row = list.createDiv({ cls: "cited-claim" });
-    row.setAttribute("data-claim-id", claim.id);
-    row.toggleClass("is-expanded", expanded);
-    const summary = row.createDiv({ cls: "cited-claim-summary" });
-    summary.toggleClass("is-expanded", expanded);
-    const chevron = summary.createEl("span", { cls: "cited-chevron", text: expanded ? "\u25BE" : "\u25B8" });
+    row.dataset.claimId = claim.id;
+    const summary = row.createEl("button", { cls: "cited-claim-summary", attr: { type: "button" } });
+    summary.createSpan({ cls: "cited-claim-number", text: String(n) });
     const info = summary.createDiv({ cls: "cited-claim-info" });
-    info.createEl("div", { cls: "cited-claim-text", text: stripMarkdown(claim.text) });
+    info.createDiv({ cls: "cited-claim-text", text: stripMarkdown(claim.text) });
     const fileCount = new Set(claim.citations.map((c) => c.file)).size;
-    info.createEl("div", { cls: "cited-claim-meta", text: `${fileCount} ${fileCount === 1 ? "file" : "files"}` });
+    const notFound = claim.citations.filter((c) => c.demoted).length;
+    const deleted = claim.citations.filter((c) => c.missing).length;
+    const changed = claim.citations.filter((c) => c.stale && !c.missing).length;
+    const meta = info.createDiv({ cls: "cited-claim-meta" });
+    meta.appendText(`${fileCount} ${fileCount === 1 ? "file" : "files"}`);
+    if (notFound)
+      meta.createSpan({ cls: "is-warning", text: ` \xB7 ${notFound} quote${notFound === 1 ? "" : "s"} not found` });
+    if (changed)
+      meta.createSpan({ cls: "is-warning", text: ` \xB7 ${changed} source${changed === 1 ? "" : "s"} changed` });
+    if (deleted)
+      meta.createSpan({ cls: "is-warning", text: ` \xB7 ${deleted} source${deleted === 1 ? "" : "s"} deleted` });
+    (0, import_obsidian3.setIcon)(summary.createSpan({ cls: "cited-chevron" }), "chevron-right");
     const body = row.createDiv({ cls: "cited-claim-body" });
-    body.toggle(expanded);
-    for (const citation of claim.citations) {
+    for (const citation of claim.citations)
       this.renderCitation(body, citation);
-    }
+    row.toggleClass("is-expanded", expanded);
+    disclosure(summary, body, expanded);
     summary.addEventListener("click", () => {
       const next = !this.expandedClaimIds.has(claim.id);
       if (next)
         this.expandedClaimIds.add(claim.id);
       else
         this.expandedClaimIds.delete(claim.id);
-      body.toggle(next);
-      chevron.setText(next ? "\u25BE" : "\u25B8");
       row.toggleClass("is-expanded", next);
-      summary.toggleClass("is-expanded", next);
+      disclosure(summary, body, next);
+      if (next)
+        this.plugin.conversationStore.revealClaim(claim.id);
     });
   }
   renderCitation(container, citation) {
+    var _a;
     const expanded = this.expandedCitationIds.has(citation.id);
     const row = container.createDiv({ cls: "cited-citation" });
-    row.toggleClass("is-expanded", expanded);
-    const summary = row.createDiv({ cls: "cited-citation-summary" });
-    summary.toggleClass("is-expanded", expanded);
-    const chevron = summary.createEl("span", { cls: "cited-chevron", text: expanded ? "\u25BE" : "\u25B8" });
-    const info = summary.createDiv({ cls: "cited-citation-info" });
-    info.createEl("span", { cls: "cited-citation-file", text: path5.basename(citation.file) });
-    info.createEl("span", {
-      cls: `cited-badge cited-badge-${citation.type}`,
-      text: citation.type === "quote" ? "quoted" : "inferred"
-    });
-    if (citation.stale) {
-      info.createEl("span", { cls: "cited-badge cited-badge-stale", text: "\u26A0 source changed" });
-    }
-    const openBtn = summary.createEl("button", { text: "Open", cls: "cited-btn-solid" });
-    openBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      void this.app.workspace.openLinkText(citation.file, "", false);
-    });
+    const head = row.createDiv({ cls: "cited-citation-head" });
+    const toggle = head.createEl("button", { cls: "cited-citation-toggle", attr: { type: "button", "aria-label": "Show passage" } });
+    (0, import_obsidian3.setIcon)(toggle, "chevron-right");
+    const name = (_a = citation.file.split("/").pop()) != null ? _a : citation.file;
+    const folder = citation.file.includes("/") ? citation.file.slice(0, citation.file.lastIndexOf("/")) : "";
+    const link = head.createEl("button", { cls: "cited-file-link", attr: { type: "button", "aria-label": `Open ${citation.file} at the passage` } });
+    link.createSpan({ cls: "cited-file-name", text: name });
+    if (folder)
+      link.createSpan({ cls: "cited-file-folder", text: folder });
+    link.addEventListener("click", (e) => void openCitation(this.app, citation, e.metaKey || e.ctrlKey));
+    const badges = head.createDiv({ cls: "cited-badges" });
+    renderBadges(badges, citation);
+    iconButton(head, "arrow-up-right", "Open in a new tab", "cited-open").addEventListener(
+      "click",
+      () => void openCitation(this.app, citation, true)
+    );
     const body = row.createDiv({ cls: "cited-citation-body" });
-    body.toggle(expanded);
-    this.renderExcerpt(body, citation);
-    summary.addEventListener("click", () => {
+    renderExcerpt(body, citation, EXCERPT_CONTEXT);
+    disclosure(toggle, body, expanded);
+    row.toggleClass("is-expanded", expanded);
+    toggle.addEventListener("click", () => {
       const next = !this.expandedCitationIds.has(citation.id);
       if (next)
         this.expandedCitationIds.add(citation.id);
       else
         this.expandedCitationIds.delete(citation.id);
-      body.toggle(next);
-      chevron.setText(next ? "\u25BE" : "\u25B8");
       row.toggleClass("is-expanded", next);
-      summary.toggleClass("is-expanded", next);
+      disclosure(toggle, body, next);
     });
-  }
-  /** Segment-highlight idiom ported from Terminus's diff/renderDiff.ts
-   *  renderDiffLine (a list of plain/emphasized text spans rendered as
-   *  span-or-textnode) -- reused here for "highlight this substring inside
-   *  this captured excerpt" instead of a line diff. Falls back to plain,
-   *  unhighlighted text when there's no verbatim match (inferred/unverified
-   *  citations, whose `location` is null -- see parseAnswer.ts). */
-  renderExcerpt(container, citation) {
-    const pre = container.createEl("pre", { cls: "cited-excerpt" });
-    const code = pre.createEl("code");
-    if (!citation.location) {
-      code.setText(citation.excerpt);
-      return;
-    }
-    const { from, to } = citation.location;
-    const context = 80;
-    const windowStart = Math.max(0, from - context);
-    const windowEnd = Math.min(citation.sourceText.length, to + context);
-    if (windowStart > 0)
-      code.appendChild(activeDocument.createTextNode("\u2026"));
-    if (windowStart < from) {
-      code.appendChild(activeDocument.createTextNode(citation.sourceText.slice(windowStart, from)));
-    }
-    code.createEl("span", { cls: "cited-excerpt-highlight", text: citation.sourceText.slice(from, to) });
-    if (to < windowEnd) {
-      code.appendChild(activeDocument.createTextNode(citation.sourceText.slice(to, windowEnd)));
-    }
-    if (windowEnd < citation.sourceText.length)
-      code.appendChild(activeDocument.createTextNode("\u2026"));
   }
 };
 
 // src/views/ChatView.ts
-var import_obsidian7 = require("obsidian");
+var import_obsidian8 = require("obsidian");
 
-// src/citations/markers.ts
-function findClaimSpans(text, claims) {
-  const spans = [];
-  let searchFrom = 0;
-  for (const claim of claims) {
-    const needle = claim.text.trim();
-    if (!needle)
-      continue;
-    const index = text.indexOf(needle, searchFrom);
-    if (index === -1)
-      continue;
-    spans.push({ claim, start: index, end: index + needle.length });
-    searchFrom = index + needle.length;
-  }
-  return spans;
-}
+// src/citations/decorate.ts
 function collectTextNodes(container) {
   const ranges = [];
-  const walker = activeDocument.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+  const walker = container.doc.createTreeWalker(container, NodeFilter.SHOW_TEXT);
   let offset = 0;
-  let node = walker.nextNode();
-  while (node) {
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const text = node;
-    const length = text.data.length;
-    ranges.push({ node: text, start: offset, end: offset + length });
-    offset += length;
-    node = walker.nextNode();
+    ranges.push({ node: text, start: offset, end: offset + text.data.length });
+    offset += text.data.length;
   }
   return ranges;
 }
-function insertDomMarkers(container, claims, onClick) {
-  const ranges = collectTextNodes(container);
-  const renderedText = ranges.map((r) => r.node.data).join("");
-  const spans = findClaimSpans(renderedText, claims);
-  const ordered = [...spans].sort((a, b) => b.end - a.end);
-  for (const span of ordered) {
-    const range = ranges.find((r) => span.end > r.start && span.end <= r.end);
-    if (!range)
+function pointAt(nodes, offset, isEnd) {
+  const hit = nodes.find((r) => isEnd ? offset > r.start && offset <= r.end : offset >= r.start && offset < r.end);
+  return hit ? { node: hit.node, offset: offset - hit.start } : null;
+}
+function decorateAnswer(container, turn, numbers, handlers) {
+  const nodes = collectTextNodes(container);
+  const rendered = nodes.map((r) => r.node.data).join("");
+  const spans = findClaimSpans(rendered, turn.claims);
+  const coverage = sentenceCoverage(rendered, spans);
+  const ranges = /* @__PURE__ */ new Map();
+  for (const span of spans) {
+    const start = pointAt(nodes, span.start, false);
+    const end = pointAt(nodes, span.end, true);
+    if (!start || !end)
       continue;
-    const marker = activeDocument.createElement("sup");
+    const range = container.doc.createRange();
+    range.setStart(start.node, start.offset);
+    range.setEnd(end.node, end.offset);
+    ranges.set(span.claim.id, range);
+  }
+  for (const span of [...spans].sort((a, b) => b.end - a.end)) {
+    const range = ranges.get(span.claim.id);
+    const n = numbers.get(span.claim.id);
+    if (!range || n === void 0)
+      continue;
+    const marker = container.doc.createElement("sup");
     marker.className = "cited-marker";
-    marker.textContent = "\u25CF";
+    marker.textContent = String(n);
+    marker.tabIndex = 0;
     marker.setAttribute("role", "button");
-    marker.setAttribute("aria-label", "Show citation");
+    marker.setAttribute("aria-label", `Sources for claim ${n}`);
+    marker.dataset.claimId = span.claim.id;
     marker.addEventListener("click", (e) => {
       e.preventDefault();
-      onClick(span.claim.id);
+      handlers.onActivate(span.claim.id, marker);
     });
-    const localOffset = span.end - range.start;
-    if (localOffset < range.node.data.length)
-      range.node.splitText(localOffset);
-    range.node.after(marker);
+    marker.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" && e.key !== " ")
+        return;
+      e.preventDefault();
+      handlers.onActivate(span.claim.id, marker);
+    });
+    marker.addEventListener("mouseenter", () => handlers.onHover(span.claim.id, marker));
+    marker.addEventListener("focus", () => handlers.onHover(span.claim.id, marker));
+    marker.addEventListener("mouseleave", () => handlers.onHoverEnd());
+    marker.addEventListener("blur", () => handlers.onHoverEnd());
+    const at = container.doc.createRange();
+    at.setStart(range.endContainer, range.endOffset);
+    at.insertNode(marker);
   }
-}
-function buildFootnotedMarkdown(answer, spans) {
-  const numberByClaimId = /* @__PURE__ */ new Map();
-  spans.forEach((span, i) => numberByClaimId.set(span.claim.id, i + 1));
-  let body = answer;
-  const orderedByEndDescending = [...spans].sort((a, b) => b.end - a.end);
-  for (const span of orderedByEndDescending) {
-    const n = numberByClaimId.get(span.claim.id);
-    body = `${body.slice(0, span.end)}[^${n}]${body.slice(span.end)}`;
-  }
-  const footnoteLines = spans.map((span) => {
-    const n = numberByClaimId.get(span.claim.id);
-    const parts = span.claim.citations.map(
-      (c) => `[[${c.file}]] \u2014 "${c.excerpt.replace(/\s+/g, " ").trim()}" (${c.type})`
-    );
-    return `[^${n}]: ${parts.join("; ")}`;
-  });
-  return footnoteLines.length > 0 ? `${body}
-
-## Sources
-
-${footnoteLines.join("\n")}
-` : body;
+  return { ranges, coverage };
 }
 
 // src/export/exportToNote.ts
-var import_obsidian2 = require("obsidian");
+var import_obsidian4 = require("obsidian");
 function sanitizeForFilename(text) {
-  return text.replace(/[\\/:*?"<>|]/g, "").trim().slice(0, 60);
+  return text.replace(/[\\/:*?"<>|#^[\]]/g, "").replace(/\s+/g, " ").trim().slice(0, 60);
 }
-async function exportAnswerToNote(app, answer, folder) {
-  const spans = findClaimSpans(answer.answer, answer.claims);
-  const body = buildFootnotedMarkdown(answer.answer, spans);
-  const date = new Date(answer.createdAt).toISOString().slice(0, 10);
-  const titleFragment = sanitizeForFilename(answer.question) || "Untitled question";
-  const content = `# ${answer.question}
-
-${body}`;
-  const folderPath = (0, import_obsidian2.normalizePath)(folder.trim());
-  if (folderPath && folderPath !== "." && !app.vault.getAbstractFileByPath(folderPath)) {
+async function headingFor(app, file, citation) {
+  var _a;
+  const headings = (_a = app.metadataCache.getFileCache(file)) == null ? void 0 : _a.headings;
+  if (!(headings == null ? void 0 : headings.length))
+    return null;
+  const found = await locateInFile(app, file, citation);
+  if (!found)
+    return null;
+  let heading = null;
+  for (const h of headings) {
+    if (h.position.start.offset > found.from)
+      break;
+    heading = h;
+  }
+  if (!heading || heading === headings[0] && heading.level === 1)
+    return null;
+  return heading.heading;
+}
+async function linkFor(app, citation, sourcePath) {
+  const file = app.vault.getAbstractFileByPath(citation.file);
+  if (!(file instanceof import_obsidian4.TFile))
+    return `\`${citation.file}\` (deleted)`;
+  const page = file.extension === "pdf" && citation.page ? `#page=${citation.page}` : "";
+  const heading = file.extension === "md" ? await headingFor(app, file, citation) : null;
+  const subpath = page || (heading ? `#${heading.replace(/[#^[\]|]/g, " ").trim()}` : "");
+  return app.fileManager.generateMarkdownLink(file, sourcePath, subpath);
+}
+async function citedMarkdown(app, turn, sourcePath, labelPrefix = "") {
+  const links = /* @__PURE__ */ new Map();
+  for (const citation of turn.claims.flatMap((c) => c.citations)) {
+    links.set(citation.id, await linkFor(app, citation, sourcePath));
+  }
+  const spans = findClaimSpans(turn.answer, turn.claims);
+  return buildFootnotedMarkdown(
+    turn.answer,
+    spans,
+    claimNumbers(turn),
+    (c) => {
+      var _a;
+      return citationLine(c, (_a = links.get(c.id)) != null ? _a : c.file);
+    },
+    (n) => `${labelPrefix}${n}`
+  );
+}
+function localDate(ms) {
+  return (0, import_obsidian4.moment)(ms).format("YYYY-MM-DD");
+}
+function frontmatter(turn, sources) {
+  var _a;
+  const lines = [
+    "---",
+    `question: ${JSON.stringify(turn.question)}`,
+    `date: ${localDate(turn.createdAt)}`
+  ];
+  if (turn.scopePath)
+    lines.push(`scope: ${JSON.stringify(turn.scopePath)}`);
+  if ((_a = turn.timings) == null ? void 0 : _a.model)
+    lines.push(`model: ${JSON.stringify(turn.timings.model)}`);
+  if (sources.length) {
+    lines.push("sources:");
+    for (const s of sources)
+      lines.push(`  - ${JSON.stringify(s)}`);
+  }
+  lines.push("tags:", "  - cited", "---", "");
+  return lines.join("\n");
+}
+async function exportAnswerToNote(app, turn, folder) {
+  const folderPath = (0, import_obsidian4.normalizePath)(folder.trim());
+  const inFolder = folderPath && folderPath !== "." && folderPath !== "/";
+  if (inFolder && !app.vault.getAbstractFileByPath(folderPath))
     await app.vault.createFolder(folderPath);
+  const date = localDate(turn.createdAt);
+  const titleFragment = sanitizeForFilename(turn.question) || "Untitled question";
+  const basePath = `${inFolder ? `${folderPath}/` : ""}Cited - ${titleFragment} - ${date}`;
+  let path6 = (0, import_obsidian4.normalizePath)(`${basePath}.md`);
+  for (let suffix = 1; app.vault.getAbstractFileByPath(path6); suffix++)
+    path6 = (0, import_obsidian4.normalizePath)(`${basePath} (${suffix}).md`);
+  const body = await citedMarkdown(app, turn, path6);
+  const sources = [];
+  for (const file2 of new Set(turn.claims.flatMap((c) => c.citations.map((cit) => cit.file)))) {
+    const f = app.vault.getAbstractFileByPath(file2);
+    if (f instanceof import_obsidian4.TFile)
+      sources.push(app.fileManager.generateMarkdownLink(f, path6));
   }
-  const basePath = folderPath && folderPath !== "." ? `${folderPath}/Cited - ${titleFragment} - ${date}` : `Cited - ${titleFragment} - ${date}`;
-  let file;
-  for (let suffix = 0; ; suffix++) {
-    const path7 = (0, import_obsidian2.normalizePath)(`${basePath}${suffix > 0 ? ` (${suffix})` : ""}.md`);
-    if (app.vault.getAbstractFileByPath(path7))
-      continue;
-    file = await app.vault.create(path7, content);
-    break;
-  }
+  const file = await app.vault.create(path6, `${frontmatter(turn, sources)}# ${turn.question}
+
+${body}`);
   await app.workspace.getLeaf(true).openFile(file);
 }
-
-// src/modals/ConversationHistoryModal.ts
-var import_obsidian4 = require("obsidian");
-
-// src/modals/ConfirmModal.ts
-var import_obsidian3 = require("obsidian");
-var ConfirmModal = class extends import_obsidian3.Modal {
-  constructor(app, title, message, confirmText) {
-    super(app);
-    this.title = title;
-    this.message = message;
-    this.confirmText = confirmText;
-    this.resolvePromise = null;
+async function copyAnswerWithCitations(app, turn) {
+  const markdown = await citedMarkdown(app, turn, "");
+  await navigator.clipboard.writeText(markdown);
+  new import_obsidian4.Notice("Cited: answer copied with its sources.");
+}
+async function insertAnswerAtCursor(app, turn) {
+  const leaf = app.workspace.getMostRecentLeaf();
+  const view = leaf == null ? void 0 : leaf.view;
+  if (!(view instanceof import_obsidian4.MarkdownView) || !view.file) {
+    new import_obsidian4.Notice("Cited: open a note to insert the answer into first.");
+    return;
   }
-  static confirm(app, title, message, confirmText = "Confirm") {
-    return new Promise((resolve) => {
-      const modal = new ConfirmModal(app, title, message, confirmText);
-      modal.resolvePromise = resolve;
-      modal.open();
-    });
-  }
-  onOpen() {
-    const { contentEl } = this;
-    contentEl.createEl("h3", { text: this.title });
-    contentEl.createEl("p", { text: this.message });
-    const buttonRow = contentEl.createDiv({ cls: "cited-confirm-modal-actions" });
-    buttonRow.createEl("button", { text: "Cancel" }).addEventListener("click", () => this.resolve(false));
-    buttonRow.createEl("button", { text: this.confirmText, cls: "mod-cta" }).addEventListener(
-      "click",
-      () => this.resolve(true)
-    );
-  }
-  onClose() {
-    this.contentEl.empty();
-    this.resolve(false);
-  }
-  resolve(value) {
-    if (!this.resolvePromise)
-      return;
-    const resolvePromise = this.resolvePromise;
-    this.resolvePromise = null;
-    resolvePromise(value);
-    this.close();
-  }
-};
-
-// src/modals/ConversationHistoryModal.ts
-var ConversationHistoryModal = class extends import_obsidian4.Modal {
-  constructor(app, conversations, onSelect, onDelete) {
-    super(app);
-    this.onSelect = onSelect;
-    this.onDelete = onDelete;
-    this.searchQuery = "";
-    this.conversations = [...conversations];
-  }
-  onOpen() {
-    const { contentEl } = this;
-    contentEl.addClass("cited-history-modal");
-    contentEl.createEl("h3", { text: "Conversation history" });
-    const searchInput = contentEl.createEl("input", {
-      type: "text",
-      placeholder: "Search past questions\u2026",
-      cls: "cited-history-search"
-    });
-    searchInput.addEventListener("input", () => {
-      this.searchQuery = searchInput.value;
-      this.render();
-    });
-    this.list = contentEl.createDiv({ cls: "cited-history-list" });
-    searchInput.focus();
-    this.render();
-  }
-  onClose() {
-    this.contentEl.empty();
-  }
-  render() {
-    this.list.empty();
-    const query = this.searchQuery.trim().toLowerCase();
-    const filtered = query ? this.conversations.filter((c) => c.turns.some((t) => t.question.toLowerCase().includes(query))) : this.conversations;
-    if (filtered.length === 0) {
-      this.list.createDiv({ cls: "cited-status", text: this.conversations.length === 0 ? "No conversation history yet" : "No matching conversations" });
-      return;
-    }
-    for (const conversation of filtered) {
-      this.renderRow(this.list, conversation);
-    }
-  }
-  renderRow(list, conversation) {
-    var _a, _b;
-    const firstQuestion = (_b = (_a = conversation.turns[0]) == null ? void 0 : _a.question) != null ? _b : "(empty conversation)";
-    const row = list.createDiv({ cls: "cited-history-row" });
-    const info = row.createDiv({ cls: "cited-history-row-info" });
-    info.createEl("div", { cls: "cited-history-row-question", text: firstQuestion });
-    const meta = info.createDiv({ cls: "cited-history-row-meta" });
-    meta.createEl("span", {
-      text: `${conversation.turns.length} ${conversation.turns.length === 1 ? "turn" : "turns"}`
-    });
-    meta.createEl("span", { text: new Date(conversation.createdAt).toLocaleString() });
-    const deleteBtn = row.createEl("button", { cls: "cited-history-delete", attr: { "aria-label": "Delete conversation" } });
-    (0, import_obsidian4.setIcon)(deleteBtn, "trash-2");
-    deleteBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      void this.confirmAndDelete(conversation);
-    });
-    row.addEventListener("click", () => {
-      this.onSelect(conversation.id);
-      this.close();
-    });
-  }
-  async confirmAndDelete(conversation) {
-    var _a, _b;
-    const label = (_b = (_a = conversation.turns[0]) == null ? void 0 : _a.question) != null ? _b : "this conversation";
-    const confirmed = await ConfirmModal.confirm(
-      this.app,
-      "Delete conversation?",
-      `This permanently deletes "${label}" (${conversation.turns.length} ${conversation.turns.length === 1 ? "turn" : "turns"}). This can't be undone.`,
-      "Delete"
-    );
-    if (!confirmed)
-      return;
-    await this.onDelete(conversation.id);
-    this.conversations = this.conversations.filter((c) => c.id !== conversation.id);
-    this.render();
-  }
-};
+  const prefix = `cited-${turn.turnId.slice(-4)}-`;
+  const markdown = await citedMarkdown(app, turn, view.file.path, prefix);
+  view.editor.replaceSelection(`${markdown}
+`);
+  new import_obsidian4.Notice(`Cited: answer inserted into ${view.file.basename}.`);
+}
 
 // src/ui/FolderSuggest.ts
 var import_obsidian5 = require("obsidian");
@@ -1683,8 +2162,124 @@ var FolderSuggest = class extends import_obsidian5.AbstractInputSuggest {
   }
 };
 
+// src/ui/ClaimPopover.ts
+var SHOW_DELAY_MS = 250;
+var HIDE_DELAY_MS = 200;
+var ClaimPopover = class {
+  constructor(app) {
+    this.app = app;
+    this.el = null;
+    this.showTimer = null;
+    this.hideTimer = null;
+  }
+  scheduleShow(anchor, claim, n) {
+    this.cancelHide();
+    if (this.showTimer !== null)
+      window.clearTimeout(this.showTimer);
+    this.showTimer = window.setTimeout(() => {
+      this.showTimer = null;
+      this.show(anchor, claim, n);
+    }, SHOW_DELAY_MS);
+  }
+  scheduleHide() {
+    if (this.showTimer !== null)
+      window.clearTimeout(this.showTimer);
+    this.showTimer = null;
+    this.cancelHide();
+    this.hideTimer = window.setTimeout(() => this.hide(), HIDE_DELAY_MS);
+  }
+  hide() {
+    var _a;
+    this.cancelHide();
+    (_a = this.el) == null ? void 0 : _a.remove();
+    this.el = null;
+  }
+  cancelHide() {
+    if (this.hideTimer !== null)
+      window.clearTimeout(this.hideTimer);
+    this.hideTimer = null;
+  }
+  show(anchor, claim, n) {
+    var _a;
+    this.hide();
+    const doc = anchor.doc;
+    const el = doc.body.createDiv({ cls: "cited-popover" });
+    el.setAttribute("role", "tooltip");
+    el.addEventListener("mouseenter", () => this.cancelHide());
+    el.addEventListener("mouseleave", () => this.scheduleHide());
+    el.createDiv({ cls: "cited-popover-title", text: `Claim ${n} \xB7 ${claim.citations.length === 1 ? "1 source" : `${claim.citations.length} sources`}` });
+    for (const citation of claim.citations) {
+      const row = el.createDiv({ cls: "cited-popover-source" });
+      const head = row.createDiv({ cls: "cited-popover-source-head" });
+      const name = head.createEl("button", { cls: "cited-file-link", attr: { type: "button" } });
+      name.createSpan({ cls: "cited-file-name", text: (_a = citation.file.split("/").pop()) != null ? _a : citation.file });
+      name.setAttribute("aria-label", `Open ${citation.file} at this passage`);
+      name.addEventListener("click", () => {
+        this.hide();
+        void openCitation(this.app, citation);
+      });
+      renderBadges(head, citation);
+      renderExcerpt(row, citation, 60);
+    }
+    this.el = el;
+    const a = anchor.getBoundingClientRect();
+    const win = doc.win;
+    const width = Math.min(380, win.innerWidth - 16);
+    el.style.width = `${width}px`;
+    const left = Math.min(Math.max(8, a.left + a.width / 2 - width / 2), win.innerWidth - width - 8);
+    el.style.left = `${left}px`;
+    const height = el.offsetHeight;
+    const below = a.bottom + 6;
+    el.style.top = `${below + height > win.innerHeight - 8 ? Math.max(8, a.top - height - 6) : below}px`;
+  }
+};
+
 // src/settings.ts
+var import_obsidian7 = require("obsidian");
+
+// src/modals/ConfirmModal.ts
 var import_obsidian6 = require("obsidian");
+var ConfirmModal = class extends import_obsidian6.Modal {
+  constructor(app, title, message, confirmText) {
+    super(app);
+    this.title = title;
+    this.message = message;
+    this.confirmText = confirmText;
+    this.resolvePromise = null;
+  }
+  static confirm(app, title, message, confirmText = "Confirm") {
+    return new Promise((resolve) => {
+      const modal = new ConfirmModal(app, title, message, confirmText);
+      modal.resolvePromise = resolve;
+      modal.open();
+    });
+  }
+  onOpen() {
+    const { contentEl } = this;
+    this.setTitle(this.title);
+    contentEl.createEl("p", { text: this.message });
+    const buttonRow = contentEl.createDiv({ cls: "cited-confirm-modal-actions" });
+    buttonRow.createEl("button", { text: "Cancel" }).addEventListener("click", () => this.resolve(false));
+    buttonRow.createEl("button", { text: this.confirmText, cls: "mod-warning" }).addEventListener(
+      "click",
+      () => this.resolve(true)
+    );
+  }
+  onClose() {
+    this.contentEl.empty();
+    this.resolve(false);
+  }
+  resolve(value) {
+    if (!this.resolvePromise)
+      return;
+    const resolvePromise = this.resolvePromise;
+    this.resolvePromise = null;
+    resolvePromise(value);
+    this.close();
+  }
+};
+
+// src/settings.ts
 var MODEL_OPTIONS = {
   haiku: "Haiku: fastest",
   sonnet: "Sonnet: balanced",
@@ -1709,7 +2304,7 @@ var DEFAULT_SETTINGS = {
 };
 var MIN_MAX_TURNS = 1;
 var MAX_MAX_TURNS = 30;
-var CitedSettingTab = class extends import_obsidian6.PluginSettingTab {
+var CitedSettingTab = class extends import_obsidian7.PluginSettingTab {
   constructor(app, plugin) {
     super(app, plugin);
     this.plugin = plugin;
@@ -1717,21 +2312,8 @@ var CitedSettingTab = class extends import_obsidian6.PluginSettingTab {
   display() {
     const { containerEl } = this;
     containerEl.empty();
-    new import_obsidian6.Setting(containerEl).setName("Max search turns per question").setDesc(
-      `How many agentic search/read round trips (claude's own --max-turns) a single question is allowed before it has to answer with whatever it's found so far (${MIN_MAX_TURNS}-${MAX_MAX_TURNS}). Higher allows more thorough searches of a large vault at the cost of slower, more expensive queries.`
-    ).addSlider(
-      (slider) => slider.setLimits(MIN_MAX_TURNS, MAX_MAX_TURNS, 1).setValue(this.plugin.settings.maxTurns).onChange(async (value) => {
-        this.plugin.settings.maxTurns = value;
-        await this.plugin.saveSettings();
-      })
-    );
-    new import_obsidian6.Setting(containerEl).setName("Citations export folder").setDesc(`Vault folder "Export to note" saves into (created automatically if it doesn't exist yet). Leave blank for the vault root.`).addText(
-      (text) => text.setPlaceholder("e.g. Citations").setValue(this.plugin.settings.citationsFolder).onChange(async (value) => {
-        this.plugin.settings.citationsFolder = value.trim();
-        await this.plugin.saveSettings();
-      })
-    );
-    new import_obsidian6.Setting(containerEl).setName("Model").setDesc(
+    new import_obsidian7.Setting(containerEl).setName("Answering").setHeading();
+    new import_obsidian7.Setting(containerEl).setName("Model").setDesc(
       "Which Claude model answers. Haiku is quickest but sloppier about quoting your notes word for word; Opus is the most careful but slowest; Sonnet is usually the best balance. Citations are checked against your notes whichever you pick. Also switchable from the chat panel."
     ).addDropdown(
       (dropdown) => dropdown.addOptions(MODEL_OPTIONS).setValue(this.plugin.settings.model).onChange(async (value) => {
@@ -1740,21 +2322,30 @@ var CitedSettingTab = class extends import_obsidian6.PluginSettingTab {
         this.plugin.conversationStore.refresh();
       })
     );
-    new import_obsidian6.Setting(containerEl).setName("Thinking effort").setDesc("How long the model thinks before searching and answering. Lower answers sooner; higher can help with questions that need several notes pieced together.").addDropdown(
+    new import_obsidian7.Setting(containerEl).setName("Thinking effort").setDesc("How long the model thinks before searching and answering. Lower answers sooner; higher can help with questions that need several notes pieced together.").addDropdown(
       (dropdown) => dropdown.addOptions(EFFORT_OPTIONS).setValue(this.plugin.settings.effort).onChange(async (value) => {
         this.plugin.settings.effort = value;
         await this.plugin.saveSettings();
       })
     );
-    new import_obsidian6.Setting(containerEl).setName("Pre-load likely notes").setDesc(
-      "Before Claude starts, Cited finds the notes that best match your question and hands them over, so Claude can often answer without searching at all. Claude still searches when they don't cover the question."
+    new import_obsidian7.Setting(containerEl).setName("Max search turns").setDesc(
+      `How many search-and-read rounds one question may take (${MIN_MAX_TURNS}-${MAX_MAX_TURNS}). If Claude runs out, it answers from what it found so far and the answer is marked as partial. Higher searches a large vault more thoroughly, but is slower and costs more.`
+    ).addSlider(
+      (slider) => slider.setLimits(MIN_MAX_TURNS, MAX_MAX_TURNS, 1).setValue(this.plugin.settings.maxTurns).setDynamicTooltip().onChange(async (value) => {
+        this.plugin.settings.maxTurns = value;
+        await this.plugin.saveSettings();
+      })
+    );
+    new import_obsidian7.Setting(containerEl).setName("Speed").setHeading();
+    new import_obsidian7.Setting(containerEl).setName("Pre-load likely notes").setDesc(
+      "Before Claude starts, Cited finds the notes that best match your question and hands them over, so Claude can often answer without searching at all. Claude still searches when they don't cover the question. Files excluded in Settings > Files and links are never pre-loaded or cited."
     ).addToggle(
       (toggle) => toggle.setValue(this.plugin.settings.preloadNotes).onChange(async (value) => {
         this.plugin.settings.preloadNotes = value;
         await this.plugin.saveSettings();
       })
     );
-    new import_obsidian6.Setting(containerEl).setName("Keep Claude ready").setDesc(
+    new import_obsidian7.Setting(containerEl).setName("Keep Claude ready").setDesc(
       "Keep Claude running in the background between questions, and start it as soon as you click into the question box, so answers skip its start-up (a few seconds). It shuts down after 5 minutes without a question. Turn off if you'd rather nothing runs between questions."
     ).addToggle(
       (toggle) => toggle.setValue(this.plugin.settings.keepClaudeReady).onChange(async (value) => {
@@ -1764,18 +2355,25 @@ var CitedSettingTab = class extends import_obsidian6.PluginSettingTab {
           this.plugin.stopReadyClaude();
       })
     );
-    new import_obsidian6.Setting(containerEl).setName("Show response timing").setDesc("Show under each answer how long it took and where the time went: starting Claude, searching, writing the answer, and attaching sources.").addToggle(
+    new import_obsidian7.Setting(containerEl).setName("Show response timing").setDesc("Show under each answer how long it took and where the time went: starting Claude, searching, writing the answer, and attaching sources.").addToggle(
       (toggle) => toggle.setValue(this.plugin.settings.showTimings).onChange(async (value) => {
         this.plugin.settings.showTimings = value;
         await this.plugin.saveSettings();
         this.plugin.conversationStore.refresh();
       })
     );
-    new import_obsidian6.Setting(containerEl).setName("Connection").setHeading();
+    new import_obsidian7.Setting(containerEl).setName("Export").setHeading();
+    new import_obsidian7.Setting(containerEl).setName("Export folder").setDesc(`Where "Export to a new note" saves (created if it doesn't exist yet). Leave blank for the vault root.`).addText(
+      (text) => text.setPlaceholder("e.g. Citations").setValue(this.plugin.settings.citationsFolder).onChange(async (value) => {
+        this.plugin.settings.citationsFolder = value.trim();
+        await this.plugin.saveSettings();
+      })
+    );
+    new import_obsidian7.Setting(containerEl).setName("Connection").setHeading();
     this.displayClaudeAuthTokenSetting(containerEl);
-    new import_obsidian6.Setting(containerEl).setName("History").setHeading();
-    new import_obsidian6.Setting(containerEl).setName("Clear conversation history").setDesc(
-      "Permanently deletes every archived conversation (up to 50 are kept). Your current, active conversation is not affected. This can't be undone -- individual conversations can also be deleted one at a time from the History picker in the chat panel."
+    new import_obsidian7.Setting(containerEl).setName("History").setHeading();
+    new import_obsidian7.Setting(containerEl).setName("Clear conversation history").setDesc(
+      "Permanently deletes every archived conversation (up to 50 are kept). Your current conversation is not affected. This can't be undone; single conversations can also be deleted from the history list in the chat panel."
     ).addButton(
       (button) => button.setButtonText("Clear history").setWarning().onClick(async () => {
         const confirmed = await ConfirmModal.confirm(
@@ -1787,7 +2385,7 @@ var CitedSettingTab = class extends import_obsidian6.PluginSettingTab {
         if (!confirmed)
           return;
         await this.plugin.conversationStore.clearHistory();
-        new import_obsidian6.Notice("Cited: conversation history cleared.");
+        new import_obsidian7.Notice("Cited: conversation history cleared.");
       })
     );
   }
@@ -1795,7 +2393,7 @@ var CitedSettingTab = class extends import_obsidian6.PluginSettingTab {
    *  display() re-render (which would drop input focus). */
   displayClaudeAuthTokenSetting(containerEl) {
     let statusEl;
-    const setting = new import_obsidian6.Setting(containerEl).setName("Claude Code auth token").setDesc(
+    const setting = new import_obsidian7.Setting(containerEl).setName("Claude Code auth token").setDesc(
       `Only needed if questions hang or fail with a login error -- common on managed work computers, where a background process started by Obsidian can't read Claude Code's normal Keychain login. Run "claude setup-token" in a regular terminal and paste the result here. Leave blank to use your regular Claude Code login. Stored as plain text in this vault's plugin data.`
     ).addText((text) => {
       text.inputEl.type = "password";
@@ -1813,7 +2411,7 @@ var CitedSettingTab = class extends import_obsidian6.PluginSettingTab {
         try {
           const claudeBin = await this.plugin.getClaudeBin();
           await testClaudeConnection(claudeBin, this.plugin.settings.claudeAuthToken || void 0);
-          statusEl.setText("Connected -- Cited can reach Claude.");
+          statusEl.setText("Connected: Cited can reach Claude.");
           statusEl.addClass("is-success");
         } catch (err) {
           statusEl.setText(`Failed: ${errorMessage(err)}`);
@@ -1832,6 +2430,13 @@ var CHAT_VIEW_TYPE = "cited-chat";
 var LIVE_RENDER_MS = 80;
 var PREWARM_AFTER_RENDER_MS = 300;
 var PREWARM_AFTER_TYPING_MS = 900;
+var FOCUS_HIGHLIGHT_MS = 2500;
+var LIVE_STEPS_SHOWN = 5;
+var EXAMPLE_QUESTIONS = [
+  "Summarize what my notes say about \u2026",
+  "What did I decide about \u2026, and why?",
+  "Where do my notes disagree about \u2026?"
+];
 function seconds(ms) {
   return `${(ms / 1e3).toFixed(1)}s`;
 }
@@ -1858,68 +2463,92 @@ function formatTimings(t) {
     phases.push(t.model);
   return phases.length ? `${head} \u2014 ${phases.join(" \xB7 ")}` : head;
 }
-var ChatView = class extends import_obsidian7.ItemView {
+function plural(n, one, many = `${one}s`) {
+  return `${n} ${n === 1 ? one : many}`;
+}
+var ChatView = class extends import_obsidian8.ItemView {
   constructor(leaf, plugin) {
     super(leaf);
     this.plugin = plugin;
-    this.inputEl = null;
-    // Preserved across re-renders (full rebuild on every store "change", same
-    // as PendingChangesView) so an external event -- e.g. markFileStale
-    // firing because the user edited an unrelated note in another pane --
-    // doesn't wipe out a question they're mid-typing here.
-    this.draftText = "";
-    // Per-question, not per-conversation: the user can narrow or widen scope
-    // freely between questions in the same conversation. Empty string means
-    // the whole vault. Preserved across re-renders for the same reason as
-    // draftText above.
-    this.draftScopePath = "";
-    // The answer being streamed in. The element outlives full re-renders (it's
-    // re-attached, not rebuilt) so a progress update mid-answer doesn't make
-    // the text flicker. Markdown is re-rendered at most every LIVE_RENDER_MS.
-    this.historyEl = null;
+    /** What the next question is about (set by "Ask about this note" and
+     *  similar); shown as a chip above the question box. */
+    this.context = null;
+    this.turns = /* @__PURE__ */ new Map();
+    this.turnsKey = "";
+    this.shownTurnCount = 0;
+    // The question being answered. Its elements live until it finishes, so a
+    // progress update or streamed token never rebuilds them.
+    this.pendingEl = null;
     this.liveAnswerEl = null;
+    this.progressEl = null;
     this.liveComponent = null;
     this.liveRenderedText = "";
     this.liveRenderSeq = 0;
     this.liveRenderTimer = null;
     this.livePhase = "searching";
     this.prewarmTimer = null;
-    // To spot a question finishing (loading -> not loading) across renders.
+    this.focusTimer = null;
     this.wasLoading = false;
+    this.restoredRequest = null;
+    this.sourced = null;
+    this.focused = null;
+    // ---- History ----
     this.render = () => {
-      const container = this.contentEl;
-      container.empty();
-      container.addClass("cited-chat-view");
-      const header = container.createDiv({ cls: "cited-chat-header" });
-      header.createEl("span", { text: "Cited", cls: "cited-chat-title" });
-      const headerActions = header.createDiv({ cls: "cited-chat-header-actions" });
-      headerActions.createEl("button", { text: "History", cls: "cited-btn-outline" }).addEventListener("click", () => this.openHistory());
-      headerActions.createEl("button", { text: "New conversation", cls: "cited-btn-solid" }).addEventListener("click", () => void this.plugin.conversationStore.startNewConversation());
-      const history = container.createDiv({ cls: "cited-chat-history" });
-      this.historyEl = history;
-      const conversation = this.plugin.conversationStore.getConversation();
-      const loading = this.plugin.conversationStore.isLoading();
-      const pending = loading ? this.plugin.conversationStore.getPending() : null;
+      const store = this.plugin.conversationStore;
+      const conversation = store.getConversation();
+      const loading = store.isLoading();
+      const pending = loading ? store.getPending() : null;
+      const history = this.historyEl;
+      const key = `${conversation.id}|${this.plugin.settings.showTimings}`;
+      if (key !== this.turnsKey) {
+        this.clearTurns();
+        this.turnsKey = key;
+      }
       if (!pending)
-        this.resetLiveAnswer();
-      if (conversation.turns.length === 0 && !loading) {
-        history.createDiv({ cls: "cited-status", text: "Ask a question about your vault to get started." });
-      }
-      for (const turn of conversation.turns) {
-        this.renderTurn(history, turn);
-      }
-      const error = this.plugin.conversationStore.getError();
+        this.resetLive();
+      const nearBottom = history.scrollHeight - history.scrollTop - history.clientHeight < 48;
+      const scrollTop = history.scrollTop;
+      const nodes = [];
+      const error = store.getError();
+      if (conversation.turns.length === 0 && !pending && !error)
+        nodes.push(this.buildEmptyState());
+      for (const turn of conversation.turns)
+        nodes.push(this.renderedTurn(turn).el);
       if (error)
-        history.createDiv({ cls: "cited-status cited-status-error", text: `Error: ${error}` });
+        nodes.push(this.buildError(error));
       if (pending)
-        this.renderPendingTurn(history, pending);
-      if (loading)
-        this.renderProgress(history);
-      history.scrollTop = history.scrollHeight;
-      this.renderInputRow(container, loading);
+        nodes.push(this.pendingTurnEl(pending.question, pending.scopePath, pending.context));
+      history.replaceChildren(...nodes);
+      if (pending)
+        this.renderProgress();
+      const grew = conversation.turns.length !== this.shownTurnCount || loading && !this.wasLoading;
+      this.shownTurnCount = conversation.turns.length;
+      history.scrollTop = grew || nearBottom ? history.scrollHeight : scrollTop;
+      this.updateComposer(loading);
+      this.restoreUnanswered(loading);
       if (this.wasLoading && !loading)
         this.schedulePrewarm(PREWARM_AFTER_RENDER_MS);
       this.wasLoading = loading;
+    };
+    this.revealClaim = (claimId) => {
+      const range = this.flashClaim(claimId);
+      const target = range == null ? void 0 : range.startContainer.parentElement;
+      target == null ? void 0 : target.scrollIntoView({ behavior: "smooth", block: "center" });
+    };
+    /** Live status while a question runs: an indeterminate bar (a turn count
+     *  against the limit says little about how long is left), what Claude is
+     *  doing now, and its last few steps. */
+    this.renderProgress = () => {
+      const el = this.progressEl;
+      const pending = this.plugin.conversationStore.getPending();
+      if (!el || !pending)
+        return;
+      const history = this.historyEl;
+      const nearBottom = history.scrollHeight - history.scrollTop - history.clientHeight < 48;
+      el.empty();
+      this.buildProgress(el, pending.steps, pending.context !== void 0);
+      if (nearBottom)
+        history.scrollTop = history.scrollHeight;
     };
     this.onStream = () => {
       const pending = this.plugin.conversationStore.getPending();
@@ -1928,11 +2557,11 @@ var ChatView = class extends import_obsidian7.ItemView {
       const { phase } = visibleAnswerText(pending.answerText);
       if (phase !== this.livePhase) {
         this.livePhase = phase;
-        this.render();
-        return;
+        this.renderProgress();
       }
       this.scheduleLiveRender();
     };
+    this.popover = new ClaimPopover(this.app);
   }
   getViewType() {
     return CHAT_VIEW_TYPE;
@@ -1944,78 +2573,278 @@ var ChatView = class extends import_obsidian7.ItemView {
     return "quote-glyph";
   }
   async onOpen() {
-    this.plugin.conversationStore.on("change", this.render);
-    this.plugin.conversationStore.on("stream", this.onStream);
+    this.addAction("history", "Conversation history", () => this.plugin.openHistory());
+    this.addAction("square-pen", "New conversation", () => void this.plugin.conversationStore.startNewConversation());
+    this.contentEl.empty();
+    this.contentEl.addClass("cited-chat-view");
+    this.historyEl = this.contentEl.createDiv({ cls: "cited-chat-history" });
+    this.buildComposer(this.contentEl.createDiv({ cls: "cited-composer" }));
+    this.setUpHighlights();
+    const store = this.plugin.conversationStore;
+    store.on("change", this.render);
+    store.on("progress", this.renderProgress);
+    store.on("stream", this.onStream);
+    store.on("reveal-claim", this.revealClaim);
     this.render();
   }
   async onClose() {
-    this.plugin.conversationStore.off("change", this.render);
-    this.plugin.conversationStore.off("stream", this.onStream);
-    this.resetLiveAnswer();
+    const store = this.plugin.conversationStore;
+    store.off("change", this.render);
+    store.off("progress", this.renderProgress);
+    store.off("stream", this.onStream);
+    store.off("reveal-claim", this.revealClaim);
+    this.popover.hide();
+    this.resetLive();
+    this.clearTurns();
+    const registry = this.contentEl.win.CSS.highlights;
+    registry == null ? void 0 : registry.delete("cited-sourced");
+    registry == null ? void 0 : registry.delete("cited-focus");
     if (this.prewarmTimer !== null)
       window.clearTimeout(this.prewarmTimer);
+    if (this.focusTimer !== null)
+      window.clearTimeout(this.focusTimer);
   }
   /** Puts the cursor in the question box (ribbon icon / command). */
   focusInput() {
     var _a;
     (_a = this.inputEl) == null ? void 0 : _a.focus();
   }
-  /** Asks the plugin to start claude ahead of the next question, for the
-   *  scope currently typed. Debounced: typing a folder name shouldn't start
-   *  a process per keystroke. */
-  schedulePrewarm(delayMs) {
-    if (this.prewarmTimer !== null)
-      window.clearTimeout(this.prewarmTimer);
-    this.prewarmTimer = window.setTimeout(() => {
-      this.prewarmTimer = null;
-      void this.plugin.prewarm(this.normalizedScope());
-    }, delayMs);
+  /** Narrows the next question to `folder` ("" for the whole vault). */
+  setScope(folder) {
+    this.scopeInput.value = folder;
+    this.updateScopeClear();
+    this.schedulePrewarm(PREWARM_AFTER_RENDER_MS);
+    this.focusInput();
   }
-  normalizedScope() {
-    return this.draftScopePath.trim().replace(/^\/+|\/+$/g, "") || null;
+  /** Makes the next question about a note or a selection in one. */
+  setContext(context) {
+    this.context = context;
+    this.renderContextRow();
+    this.focusInput();
   }
-  /** Live "how far along is it" status while a query is running, built from
-   *  ConversationStore's progress state (populated turn-by-turn as the
-   *  stream-json log arrives -- see queryVault.ts's runVaultQuery). Falls
-   *  back to a generic message before the first assistant turn has streamed
-   *  in yet (there's always a brief gap while claude starts up). */
-  renderProgress(container) {
-    const progress = this.plugin.conversationStore.getProgress();
-    const wrapper = container.createDiv({ cls: "cited-status cited-progress" });
-    if (this.livePhase !== "searching") {
-      wrapper.createDiv({
-        cls: "cited-progress-label",
-        text: this.livePhase === "writing" ? "Writing the answer\u2026" : "Attaching sources\u2026"
+  setUpHighlights() {
+    const win = this.contentEl.win;
+    if (!win.Highlight || !win.CSS.highlights)
+      return;
+    this.sourced = new win.Highlight();
+    this.focused = new win.Highlight();
+    win.CSS.highlights.set("cited-sourced", this.sourced);
+    win.CSS.highlights.set("cited-focus", this.focused);
+  }
+  clearTurns() {
+    var _a, _b;
+    for (const turn of this.turns.values()) {
+      this.removeChild(turn.component);
+      for (const range of turn.ranges.values())
+        (_a = this.sourced) == null ? void 0 : _a.delete(range);
+    }
+    this.turns.clear();
+    (_b = this.focused) == null ? void 0 : _b.clear();
+  }
+  buildEmptyState() {
+    const el = createDiv({ cls: "cited-empty" });
+    el.createDiv({ cls: "cited-empty-title", text: "Ask your notes" });
+    el.createEl("p", {
+      text: "Answers come with the passages they rest on. Every source is checked against what Claude actually read, and anything it couldn't back up is marked."
+    });
+    const examples = el.createDiv({ cls: "cited-empty-examples" });
+    for (const example of EXAMPLE_QUESTIONS) {
+      const button = examples.createEl("button", { cls: "cited-example", text: example, attr: { type: "button" } });
+      button.addEventListener("click", () => {
+        this.inputEl.value = example;
+        this.inputEl.focus();
+        const gap = example.indexOf("\u2026");
+        if (gap !== -1)
+          this.inputEl.setSelectionRange(gap, gap + 1);
       });
+    }
+    el.createEl("p", { cls: "cited-empty-hint", text: "Use the folder field below to ask about one folder only." });
+    return el;
+  }
+  buildError(error) {
+    const el = createDiv({ cls: "cited-error" });
+    el.createDiv({ cls: "cited-error-text", text: error });
+    if (this.plugin.conversationStore.getUnanswered()) {
+      const retry = el.createEl("button", { cls: "cited-btn", text: "Try again", attr: { type: "button" } });
+      retry.addEventListener("click", () => this.plugin.conversationStore.retry());
+    }
+    return el;
+  }
+  renderedTurn(turn) {
+    var _a;
+    const cached = this.turns.get(turn.turnId);
+    if (cached)
+      return cached;
+    const component = new import_obsidian8.Component();
+    this.addChild(component);
+    const rendered = { el: createDiv({ cls: "cited-turn" }), component, ranges: /* @__PURE__ */ new Map() };
+    this.turns.set(turn.turnId, rendered);
+    const el = rendered.el;
+    this.renderTurnMeta(el, turn.scopePath, turn.context);
+    el.createDiv({ cls: "cited-turn-question", text: turn.question });
+    const answerEl = el.createDiv({ cls: "cited-turn-answer" });
+    if (turn.partial) {
+      el.createDiv({
+        cls: "cited-turn-note",
+        text: "Claude ran out of search turns, so this answer is based on what it had found by then. Raise \u201CMax search turns\u201D in settings for a fuller search."
+      });
+    }
+    const footer = el.createDiv({ cls: "cited-turn-footer" });
+    const summary = footer.createDiv({ cls: "cited-turn-summary" });
+    this.renderTurnActions(footer.createDiv({ cls: "cited-turn-actions" }), turn);
+    if ((_a = turn.steps) == null ? void 0 : _a.length)
+      this.renderTrail(el, turn.steps);
+    if (this.plugin.settings.showTimings && turn.timings) {
+      el.createDiv({ cls: "cited-turn-timings", text: formatTimings(turn.timings) });
+    }
+    const numbers = claimNumbers(turn);
+    void import_obsidian8.MarkdownRenderer.render(this.app, turn.answer, answerEl, "", component).then(() => {
+      var _a2;
+      const decorated = decorateAnswer(answerEl, turn, numbers, {
+        onActivate: (claimId) => {
+          this.popover.hide();
+          this.plugin.conversationStore.focusClaim(claimId);
+          this.flashClaim(claimId);
+        },
+        onHover: (claimId, marker) => {
+          var _a3;
+          const claim = turn.claims.find((c) => c.id === claimId);
+          if (claim)
+            this.popover.scheduleShow(marker, claim, (_a3 = numbers.get(claimId)) != null ? _a3 : 0);
+        },
+        onHoverEnd: () => this.popover.scheduleHide()
+      });
+      rendered.ranges = decorated.ranges;
+      for (const range of decorated.ranges.values())
+        (_a2 = this.sourced) == null ? void 0 : _a2.add(range);
+      this.renderSummary(summary, turn, decorated.coverage);
+    });
+    return rendered;
+  }
+  renderTurnMeta(el, scopePath, context) {
+    if (!scopePath && !context)
+      return;
+    const meta = el.createDiv({ cls: "cited-turn-meta" });
+    if (scopePath)
+      meta.createSpan({ cls: "cited-chip", text: `in ${scopePath}` });
+    if (context)
+      meta.createSpan({ cls: "cited-chip", text: contextLabel(context) });
+  }
+  /** "6 of 9 sentences sourced · 12 quoted · 3 inferred · 1 quote not
+   *  found · 6 files": how much of the answer is backed, at a glance. */
+  renderSummary(el, turn, coverage) {
+    el.empty();
+    if (turn.claims.length === 0) {
+      el.addClass("is-warning");
+      el.setText(turn.droppedClaims ? "No sources: Claude's citations didn't check out against what it read." : "No sources: nothing in this answer is backed by a note.");
       return;
     }
-    if (!progress) {
-      wrapper.createDiv({ cls: "cited-progress-label", text: "Starting search\u2026" });
-      return;
+    const tally = tallyCitations(turn);
+    const parts = [];
+    if (coverage.total > 0) {
+      parts.push({
+        text: `${coverage.covered} of ${plural(coverage.total, "sentence")} sourced`,
+        cls: coverage.covered < coverage.total ? "is-partial" : void 0,
+        help: "Underlined text is backed by a source; the rest isn't."
+      });
     }
-    const overBudget = progress.turn > progress.maxTurns;
-    const percent = Math.min(99, Math.round(progress.turn / progress.maxTurns * 100));
-    const bar = wrapper.createDiv({ cls: "cited-progress-bar" });
-    const fill = bar.createDiv({ cls: "cited-progress-bar-fill" });
-    fill.style.width = `${percent}%`;
-    fill.toggleClass("is-wrapping-up", overBudget);
-    wrapper.createDiv({
-      cls: "cited-progress-label",
-      text: overBudget ? `Wrapping up \u2014 ${progress.label}` : `${percent}% \u2014 ${progress.label}`
+    if (tally.quoted)
+      parts.push({ text: `${tally.quoted} quoted` });
+    if (tally.inferred)
+      parts.push({ text: `${tally.inferred} inferred` });
+    if (tally.notFound)
+      parts.push({ text: `${tally.notFound} quote${tally.notFound === 1 ? "" : "s"} not found`, cls: "is-warning" });
+    parts.push({ text: plural(tally.files, "file") });
+    if (turn.droppedClaims) {
+      parts.push({
+        text: `${plural(turn.droppedClaims, "claim")} dropped`,
+        cls: "is-warning",
+        help: "Claude cited notes it never opened (or outside the folder) for these; they were removed."
+      });
+    }
+    parts.forEach((part, i) => {
+      if (i > 0)
+        el.appendText(" \xB7 ");
+      const span = el.createSpan({ text: part.text, cls: part.cls });
+      if (part.help)
+        span.setAttribute("aria-label", part.help);
     });
   }
-  /** The question being answered, shown as soon as it's asked, with the
-   *  answer filling in below it as Claude writes it. */
-  renderPendingTurn(container, pending) {
-    const turnEl = container.createDiv({ cls: "cited-turn is-pending" });
-    if (pending.scopePath) {
-      turnEl.createDiv({ cls: "cited-badge cited-badge-scope", text: `in ${pending.scopePath}` });
+  renderTurnActions(el, turn) {
+    const run = (action, what) => () => void action().catch((err) => new import_obsidian8.Notice(`Cited: ${what} failed: ${errorMessage(err)}`));
+    iconButton(el, "copy", "Copy with sources").addEventListener("click", run(() => copyAnswerWithCitations(this.app, turn), "copy"));
+    iconButton(el, "text-cursor-input", "Insert into the last note at the cursor").addEventListener(
+      "click",
+      run(() => insertAnswerAtCursor(this.app, turn), "insert")
+    );
+    iconButton(el, "file-plus-2", "Export to a new note").addEventListener(
+      "click",
+      run(() => exportAnswerToNote(this.app, turn, this.plugin.settings.citationsFolder), "export")
+    );
+  }
+  /** The searches and reads behind an answer, collapsed by default. */
+  renderTrail(el, steps) {
+    const details = el.createEl("details", { cls: "cited-trail" });
+    details.createEl("summary", { text: `How Claude searched (${plural(steps.length, "step")})` });
+    const list = details.createEl("ol");
+    for (const step of steps)
+      list.createEl("li", { text: step });
+  }
+  /** Underlines one claim more strongly for a moment and scrolls to it --
+   *  from a marker click, or a claim picked in the sources panel. */
+  flashClaim(claimId) {
+    var _a;
+    let range = null;
+    for (const turn of this.turns.values())
+      range = (_a = turn.ranges.get(claimId)) != null ? _a : range;
+    if (!range || !this.focused)
+      return range;
+    this.focused.clear();
+    this.focused.add(range);
+    if (this.focusTimer !== null)
+      window.clearTimeout(this.focusTimer);
+    this.focusTimer = window.setTimeout(() => {
+      var _a2;
+      return (_a2 = this.focused) == null ? void 0 : _a2.clear();
+    }, FOCUS_HIGHLIGHT_MS);
+    return range;
+  }
+  // ---- The question being answered ----
+  pendingTurnEl(question, scopePath, context) {
+    if (this.pendingEl)
+      return this.pendingEl;
+    const el = createDiv({ cls: "cited-turn is-pending" });
+    this.renderTurnMeta(el, scopePath, context);
+    el.createDiv({ cls: "cited-turn-question", text: question });
+    this.liveAnswerEl = el.createDiv({ cls: "cited-turn-answer" });
+    this.progressEl = el.createDiv({ cls: "cited-progress" });
+    this.pendingEl = el;
+    return el;
+  }
+  buildProgress(el, steps, hasContext) {
+    const head = el.createDiv({ cls: "cited-progress-head" });
+    const progress = this.plugin.conversationStore.getProgress();
+    let label;
+    if (this.livePhase === "writing")
+      label = "Writing the answer\u2026";
+    else if (this.livePhase === "citations")
+      label = "Checking sources\u2026";
+    else if (!progress)
+      label = hasContext || this.plugin.settings.preloadNotes ? "Gathering likely notes\u2026" : "Starting\u2026";
+    else
+      label = `Searching your notes \xB7 turn ${progress.turn}`;
+    head.createSpan({ cls: "cited-progress-label", text: label });
+    const stop = head.createEl("button", { cls: "cited-btn", text: "Stop", attr: { type: "button" } });
+    stop.addEventListener("click", () => this.plugin.conversationStore.stop());
+    el.createDiv({ cls: "cited-progress-bar" }).createDiv({ cls: "cited-progress-bar-fill" });
+    if (this.livePhase === "searching" && steps.length) {
+      const list = el.createEl("ul", { cls: "cited-progress-steps" });
+      const shown = steps.slice(-LIVE_STEPS_SHOWN);
+      if (steps.length > shown.length)
+        list.createEl("li", { cls: "is-more", text: `${steps.length - shown.length} earlier steps` });
+      for (const step of shown)
+        list.createEl("li", { text: step });
     }
-    turnEl.createDiv({ cls: "cited-turn-question", text: pending.question });
-    if (!this.liveAnswerEl)
-      this.liveAnswerEl = createDiv({ cls: "cited-turn-answer cited-turn-answer-live" });
-    turnEl.appendChild(this.liveAnswerEl);
-    this.scheduleLiveRender();
   }
   scheduleLiveRender() {
     if (this.liveRenderTimer !== null)
@@ -2035,136 +2864,337 @@ var ChatView = class extends import_obsidian7.ItemView {
       return;
     this.liveRenderedText = text;
     const seq = ++this.liveRenderSeq;
-    const component = new import_obsidian7.Component();
+    const component = new import_obsidian8.Component();
     this.addChild(component);
     const staging = createDiv();
-    await import_obsidian7.MarkdownRenderer.render(this.app, text, staging, "", component);
+    await import_obsidian8.MarkdownRenderer.render(this.app, text, staging, "", component);
     if (seq !== this.liveRenderSeq || el !== this.liveAnswerEl) {
       this.removeChild(component);
       return;
     }
     const history = this.historyEl;
-    const nearBottom = history ? history.scrollHeight - history.scrollTop - history.clientHeight < 48 : false;
+    const nearBottom = history.scrollHeight - history.scrollTop - history.clientHeight < 48;
     el.replaceChildren(...Array.from(staging.childNodes));
     if (this.liveComponent)
       this.removeChild(this.liveComponent);
     this.liveComponent = component;
-    if (history && nearBottom)
+    if (nearBottom)
       history.scrollTop = history.scrollHeight;
   }
-  resetLiveAnswer() {
+  resetLive() {
     if (this.liveRenderTimer !== null)
       window.clearTimeout(this.liveRenderTimer);
     this.liveRenderTimer = null;
     if (this.liveComponent)
       this.removeChild(this.liveComponent);
     this.liveComponent = null;
+    this.pendingEl = null;
     this.liveAnswerEl = null;
+    this.progressEl = null;
     this.liveRenderedText = "";
     this.liveRenderSeq++;
     this.livePhase = "searching";
   }
-  renderTurn(container, turn) {
-    const turnEl = container.createDiv({ cls: "cited-turn" });
-    if (turn.scopePath) {
-      turnEl.createDiv({ cls: "cited-badge cited-badge-scope", text: `in ${turn.scopePath}` });
-    }
-    turnEl.createDiv({ cls: "cited-turn-question", text: turn.question });
-    const answerEl = turnEl.createDiv({ cls: "cited-turn-answer" });
-    void import_obsidian7.MarkdownRenderer.render(this.app, turn.answer, answerEl, "", this).then(() => {
-      insertDomMarkers(answerEl, turn.claims, (claimId) => this.plugin.conversationStore.focusClaim(claimId));
+  // ---- Composer ----
+  buildComposer(composer) {
+    this.contextRow = composer.createDiv({ cls: "cited-context-row" });
+    this.renderContextRow();
+    const row = composer.createDiv({ cls: "cited-input-row" });
+    this.inputEl = row.createEl("textarea", {
+      cls: "cited-input",
+      attr: { rows: "2", placeholder: "Ask a question about your notes\u2026", "aria-label": "Question" }
     });
-    if (this.plugin.settings.showTimings && turn.timings) {
-      turnEl.createDiv({ cls: "cited-turn-timings", text: formatTimings(turn.timings) });
-    }
-    if (turn.claims.length > 0) {
-      const actions = turnEl.createDiv({ cls: "cited-turn-actions" });
-      actions.createEl("button", { text: "Export to note", cls: "cited-btn-accent" }).addEventListener("click", () => {
-        void exportAnswerToNote(this.app, turn, this.plugin.settings.citationsFolder).catch((err) => {
-          new import_obsidian7.Notice(`Cited: export failed: ${errorMessage(err)}`);
-        });
-      });
-    }
-  }
-  renderInputRow(container, loading) {
-    var _a;
-    const scopeRow = container.createDiv({ cls: "cited-chat-scope-row" });
-    scopeRow.createSpan({ cls: "cited-chat-scope-label", text: "Search in" });
-    const scopeInput = scopeRow.createEl("input", {
-      cls: "cited-chat-scope-input",
-      attr: { type: "text", placeholder: "Entire vault" }
+    this.inputEl.addEventListener("focus", () => this.schedulePrewarm(0));
+    this.inputEl.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        this.submit();
+      } else if (e.key === "Escape" && this.plugin.conversationStore.isLoading()) {
+        e.preventDefault();
+        this.plugin.conversationStore.stop();
+      }
     });
-    scopeInput.value = this.draftScopePath;
-    scopeInput.disabled = loading;
-    scopeInput.addEventListener("input", () => {
-      this.draftScopePath = scopeInput.value;
+    this.sendBtn = row.createEl("button", { cls: "cited-send mod-cta", attr: { type: "button" } });
+    this.sendBtn.addEventListener("click", () => {
+      if (this.plugin.conversationStore.isLoading())
+        this.plugin.conversationStore.stop();
+      else
+        this.submit();
+    });
+    const options = composer.createDiv({ cls: "cited-options" });
+    const scope = options.createDiv({ cls: "cited-scope" });
+    (0, import_obsidian8.setIcon)(scope.createSpan({ cls: "cited-scope-icon", attr: { "aria-hidden": "true" } }), "folder");
+    this.scopeInput = scope.createEl("input", {
+      cls: "cited-scope-input",
+      attr: { type: "text", placeholder: "Whole vault", "aria-label": "Search in folder" }
+    });
+    this.scopeInput.addEventListener("input", () => {
+      this.updateScopeClear();
       this.schedulePrewarm(PREWARM_AFTER_TYPING_MS);
     });
-    new FolderSuggest(this.app, scopeInput);
-    const modelSelect = scopeRow.createEl("select", { cls: "cited-chat-model-select dropdown", attr: { "aria-label": "Model" } });
-    const current = this.plugin.settings.model;
-    const options = current in MODEL_OPTIONS ? MODEL_OPTIONS : { ...MODEL_OPTIONS, [current]: current };
-    for (const [value, label] of Object.entries(options)) {
-      modelSelect.createEl("option", { value, text: (_a = label.split(":")[0]) != null ? _a : label });
-    }
-    modelSelect.value = current;
-    modelSelect.disabled = loading;
-    modelSelect.addEventListener("change", () => {
-      this.plugin.settings.model = modelSelect.value;
+    new FolderSuggest(this.app, this.scopeInput);
+    this.scopeClear = iconButton(scope, "x", "Search the whole vault", "cited-scope-clear");
+    this.scopeClear.addEventListener("click", () => this.setScope(""));
+    iconButton(options, "locate", "Search the current note's folder").addEventListener("click", () => {
+      var _a;
+      const file = (_a = this.app.workspace.getMostRecentLeaf()) == null ? void 0 : _a.view;
+      const current = file && "file" in file ? file.file : this.app.workspace.getActiveFile();
+      if (!current) {
+        new import_obsidian8.Notice("Cited: open a note first.");
+        return;
+      }
+      this.setScope(current.parent && !current.parent.isRoot() ? current.parent.path : "");
+    });
+    this.updateScopeClear();
+    this.modelSelect = options.createEl("select", { cls: "dropdown cited-model", attr: { "aria-label": "Model" } });
+    this.modelSelect.addEventListener("change", () => {
+      this.plugin.settings.model = this.modelSelect.value;
       void this.plugin.saveSettings();
       this.schedulePrewarm(PREWARM_AFTER_RENDER_MS);
     });
-    const row = container.createDiv({ cls: "cited-chat-input-row" });
-    const input = row.createEl("textarea", {
-      cls: "cited-chat-input",
-      attr: { rows: "2", placeholder: "Ask a question about your vault\u2026" }
-    });
-    input.value = this.draftText;
-    input.disabled = loading;
-    input.addEventListener("input", () => {
-      this.draftText = input.value;
-    });
-    input.addEventListener("focus", () => this.schedulePrewarm(0));
-    input.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && !e.shiftKey) {
-        e.preventDefault();
-        this.submit();
-      }
-    });
-    this.inputEl = input;
-    const askBtn = row.createEl("button", { text: "Ask", cls: "cited-btn-solid" });
-    askBtn.disabled = loading;
-    askBtn.addEventListener("click", () => this.submit());
+  }
+  updateScopeClear() {
+    this.scopeClear.toggle(this.scopeInput.value.trim() !== "");
+  }
+  renderContextRow() {
+    const row = this.contextRow;
+    row.empty();
+    row.toggle(this.context !== null);
+    if (!this.context)
+      return;
+    const chip = row.createDiv({ cls: "cited-chip cited-context-chip" });
+    (0, import_obsidian8.setIcon)(chip.createSpan({ cls: "cited-chip-icon" }), this.context.kind === "note" ? "file-text" : "text-select");
+    chip.createSpan({ text: contextLabel(this.context) });
+    if (this.context.kind === "selection" && this.context.text)
+      chip.setAttribute("aria-label", this.context.text.slice(0, 300));
+    iconButton(chip, "x", "Don't ask about this").addEventListener("click", () => this.setContext(null));
+  }
+  updateComposer(loading) {
+    var _a;
+    this.scopeInput.disabled = loading;
+    this.modelSelect.disabled = loading;
+    this.sendBtn.empty();
+    this.sendBtn.toggleClass("is-stop", loading);
+    this.sendBtn.setAttribute("aria-label", loading ? "Stop (Esc)" : "Ask (Enter)");
+    (0, import_obsidian8.setIcon)(this.sendBtn, loading ? "square" : "arrow-up");
+    const current = this.plugin.settings.model;
+    const options = current in MODEL_OPTIONS ? MODEL_OPTIONS : { ...MODEL_OPTIONS, [current]: current };
+    this.modelSelect.empty();
+    for (const [value, label] of Object.entries(options)) {
+      this.modelSelect.createEl("option", { value, text: (_a = label.split(":")[0]) != null ? _a : label });
+    }
+    this.modelSelect.value = current;
+  }
+  /** A failed or stopped question goes back into the box, with its folder
+   *  and context, instead of having to be retyped. */
+  restoreUnanswered(loading) {
+    var _a, _b;
+    const request = this.plugin.conversationStore.getUnanswered();
+    if (loading || !request || request === this.restoredRequest)
+      return;
+    this.restoredRequest = request;
+    if (this.inputEl.value.trim())
+      return;
+    this.inputEl.value = request.question;
+    this.scopeInput.value = (_a = request.scopePath) != null ? _a : "";
+    this.updateScopeClear();
+    this.setContext((_b = request.context) != null ? _b : null);
+  }
+  /** Asks the plugin to start claude ahead of the next question, for the
+   *  scope currently typed. Debounced: typing a folder name shouldn't start
+   *  a process per keystroke. */
+  schedulePrewarm(delayMs) {
+    if (this.prewarmTimer !== null)
+      window.clearTimeout(this.prewarmTimer);
+    this.prewarmTimer = window.setTimeout(() => {
+      this.prewarmTimer = null;
+      void this.plugin.prewarm(this.normalizedScope());
+    }, delayMs);
+  }
+  normalizedScope() {
+    return this.scopeInput.value.trim().replace(/^\/+|\/+$/g, "") || null;
   }
   submit() {
-    var _a, _b;
-    if (this.plugin.conversationStore.isLoading())
+    var _a;
+    const store = this.plugin.conversationStore;
+    if (store.isLoading())
       return;
-    const question = ((_b = (_a = this.inputEl) == null ? void 0 : _a.value) != null ? _b : "").trim();
+    const question = this.inputEl.value.trim();
     if (!question)
       return;
     if (this.prewarmTimer !== null)
       window.clearTimeout(this.prewarmTimer);
     this.prewarmTimer = null;
-    this.draftText = "";
-    void this.plugin.conversationStore.askQuestion(question, this.normalizedScope());
-  }
-  openHistory() {
-    const archived = this.plugin.conversationStore.listArchived();
-    new ConversationHistoryModal(
-      this.app,
-      archived,
-      (id) => this.plugin.conversationStore.openConversation(id),
-      (id) => this.plugin.conversationStore.deleteConversation(id)
-    ).open();
+    this.inputEl.value = "";
+    const context = (_a = this.context) != null ? _a : void 0;
+    this.setContext(null);
+    void store.askQuestion({ question, scopePath: this.normalizedScope(), context });
   }
 };
+function contextLabel(context) {
+  var _a;
+  const name = (_a = context.path.split("/").pop()) != null ? _a : context.path;
+  return context.kind === "note" ? `about ${name}` : `about a passage in ${name}`;
+}
+
+// src/citations/pdfText.ts
+var import_obsidian9 = require("obsidian");
+var cache = /* @__PURE__ */ new Map();
+async function extractPdfText(app, file) {
+  var _a;
+  const hit = cache.get(file.path);
+  if (hit && hit.mtime === file.stat.mtime)
+    return hit.result;
+  const pdfjs = await (0, import_obsidian9.loadPdfJs)();
+  const data = await app.vault.readBinary(file);
+  const doc = await pdfjs.getDocument({ data: new Uint8Array(data) }).promise;
+  let text = "";
+  const pageStarts = [];
+  try {
+    for (let i = 1; i <= doc.numPages; i++) {
+      pageStarts.push(text.length);
+      const page = await doc.getPage(i);
+      const content = await page.getTextContent();
+      for (const item of content.items) {
+        if (typeof item.str !== "string")
+          continue;
+        text += item.str + (item.hasEOL ? "\n" : item.str ? " " : "");
+      }
+      text += "\n\n";
+    }
+  } finally {
+    void ((_a = doc.destroy) == null ? void 0 : _a.call(doc));
+  }
+  const result = { text, pageStarts };
+  cache.set(file.path, { mtime: file.stat.mtime, result });
+  return result;
+}
+
+// src/modals/ConversationHistoryModal.ts
+var import_obsidian10 = require("obsidian");
+function lastActive(conversation) {
+  var _a, _b, _c;
+  return (_c = (_b = conversation.updatedAt) != null ? _b : (_a = conversation.turns[conversation.turns.length - 1]) == null ? void 0 : _a.createdAt) != null ? _c : conversation.createdAt;
+}
+var ConversationHistoryModal = class extends import_obsidian10.Modal {
+  constructor(app, conversations, onSelect, onDelete) {
+    super(app);
+    this.onSelect = onSelect;
+    this.onDelete = onDelete;
+    this.searchQuery = "";
+    this.conversations = [...conversations].sort((a, b) => lastActive(b) - lastActive(a));
+  }
+  onOpen() {
+    const { contentEl } = this;
+    this.modalEl.addClass("cited-history-modal");
+    this.setTitle("Conversation history");
+    const searchInput = contentEl.createEl("input", {
+      type: "text",
+      placeholder: "Search questions and answers\u2026",
+      cls: "cited-history-search"
+    });
+    searchInput.addEventListener("input", () => {
+      this.searchQuery = searchInput.value;
+      this.render();
+    });
+    this.list = contentEl.createDiv({ cls: "cited-history-list" });
+    searchInput.focus();
+    this.render();
+  }
+  onClose() {
+    this.contentEl.empty();
+  }
+  render() {
+    this.list.empty();
+    const query = this.searchQuery.trim().toLowerCase();
+    const filtered = query ? this.conversations.filter(
+      (c) => c.turns.some((t) => t.question.toLowerCase().includes(query) || t.answer.toLowerCase().includes(query))
+    ) : this.conversations;
+    if (filtered.length === 0) {
+      this.list.createDiv({
+        cls: "cited-history-empty",
+        text: this.conversations.length === 0 ? "No past conversations yet." : "No conversations match."
+      });
+      return;
+    }
+    for (const conversation of filtered)
+      this.renderRow(this.list, conversation, query);
+  }
+  renderRow(list, conversation, query) {
+    var _a, _b;
+    const firstQuestion = (_b = (_a = conversation.turns[0]) == null ? void 0 : _a.question) != null ? _b : "(empty conversation)";
+    const row = list.createDiv({ cls: "cited-history-row", attr: { tabindex: "0", role: "button" } });
+    const info = row.createDiv({ cls: "cited-history-row-info" });
+    info.createDiv({ cls: "cited-history-row-question", text: firstQuestion });
+    const meta = info.createDiv({ cls: "cited-history-row-meta" });
+    const turns = conversation.turns.length;
+    meta.createSpan({ text: `${turns} ${turns === 1 ? "question" : "questions"}` });
+    meta.createSpan({ text: (0, import_obsidian10.moment)(lastActive(conversation)).fromNow() });
+    if (query) {
+      const match = conversation.turns.find((t) => t.question.toLowerCase().includes(query) || t.answer.toLowerCase().includes(query));
+      if (match && match !== conversation.turns[0])
+        info.createDiv({ cls: "cited-history-row-match", text: `\u201C${match.question}\u201D` });
+    }
+    const deleteBtn = iconButton(row, "trash-2", "Delete conversation", "cited-history-delete");
+    deleteBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      void this.confirmAndDelete(conversation);
+    });
+    const open = () => {
+      this.onSelect(conversation.id);
+      this.close();
+    };
+    row.addEventListener("click", open);
+    row.addEventListener("keydown", (e) => {
+      if (e.target !== row || e.key !== "Enter" && e.key !== " ")
+        return;
+      e.preventDefault();
+      open();
+    });
+  }
+  async confirmAndDelete(conversation) {
+    var _a, _b;
+    const label = (_b = (_a = conversation.turns[0]) == null ? void 0 : _a.question) != null ? _b : "this conversation";
+    const turns = conversation.turns.length;
+    const confirmed = await ConfirmModal.confirm(
+      this.app,
+      "Delete conversation?",
+      `This permanently deletes "${label}" (${turns} ${turns === 1 ? "question" : "questions"}). This can't be undone.`,
+      "Delete"
+    );
+    if (!confirmed)
+      return;
+    await this.onDelete(conversation.id);
+    this.conversations = this.conversations.filter((c) => c.id !== conversation.id);
+    this.render();
+  }
+};
+
+// src/util/excluded.ts
+function excludedMatcher(filters) {
+  const entries = Array.isArray(filters) ? filters.filter((f) => typeof f === "string" && f.trim() !== "") : [];
+  const tests = entries.map((entry) => {
+    if (entry.length > 2 && entry.startsWith("/") && entry.endsWith("/")) {
+      try {
+        const re = new RegExp(entry.slice(1, -1));
+        return (p) => re.test(p);
+      } catch (e) {
+        return () => false;
+      }
+    }
+    return (p) => p.startsWith(entry);
+  });
+  return (path6) => tests.some((t) => t(path6));
+}
+function excludedEntries(filters) {
+  return Array.isArray(filters) ? filters.filter((f) => typeof f === "string" && f.trim() !== "") : [];
+}
 
 // src/main.ts
 var LARGE_VAULT_NOTES = 3e3;
 var LARGE_VAULT_READ_LIMIT = 300;
 var REMOVED_SETTINGS = ["openChatOnLaunch", "openSourcesOnLaunch"];
-var CitedPlugin = class extends import_obsidian8.Plugin {
+var CitedPlugin = class extends import_obsidian11.Plugin {
   constructor() {
     super(...arguments);
     this.settings = DEFAULT_SETTINGS;
@@ -2177,28 +3207,134 @@ var CitedPlugin = class extends import_obsidian8.Plugin {
     await this.loadSettings();
     this.addSettingTab(new CitedSettingTab(this.app, this));
     this.conversationStore = new ConversationStore(
-      path6.join(this.getPluginDir(), "conversations.json"),
-      (question, resumeSessionId, scopePath, callbacks) => this.runQuery(question, resumeSessionId, scopePath, callbacks),
+      path5.join(this.getPluginDir(), "conversations.json"),
+      (request, resumeSessionId, callbacks, signal) => this.runQuery(request, resumeSessionId, callbacks, signal),
       (vaultRelativePath) => this.statMtime(vaultRelativePath)
     );
     await this.conversationStore.load();
     this.registerView(CHAT_VIEW_TYPE, (leaf) => new ChatView(leaf, this));
     this.registerView(CITED_VIEW_TYPE, (leaf) => new CitedView(leaf, this));
-    this.registerEvent(
-      this.app.vault.on("modify", (file) => {
-        if (file instanceof import_obsidian8.TFile)
-          this.conversationStore.markFileStale(file.path);
-      })
-    );
-    this.addRibbonIcon("quote-glyph", "Open Cited", () => void this.revealViews());
-    this.addCommand({
-      id: "ask",
-      name: "Ask about your vault",
-      callback: () => void this.revealViews()
+    this.app.workspace.onLayoutReady(() => {
+      this.conversationStore.recheckCurrentSources();
+      this.registerEvent(
+        this.app.vault.on("modify", (file) => {
+          if (file instanceof import_obsidian11.TFile)
+            this.conversationStore.markFileStale(file.path);
+        })
+      );
+      this.registerEvent(
+        this.app.vault.on("delete", (file) => {
+          if (file instanceof import_obsidian11.TFile)
+            this.conversationStore.markFileMissing(file.path);
+        })
+      );
+      this.registerEvent(this.app.vault.on("rename", (file, oldPath) => this.conversationStore.renameFile(oldPath, file.path)));
     });
+    this.addRibbonIcon("quote-glyph", "Open Cited", () => void this.revealViews());
+    this.registerCommands();
+    this.registerMenus();
   }
   onunload() {
     this.claudePool.dispose();
+  }
+  registerCommands() {
+    this.addCommand({ id: "ask", name: "Ask about your vault", callback: () => void this.revealViews() });
+    this.addCommand({
+      id: "ask-about-note",
+      name: "Ask about the current note",
+      checkCallback: (checking) => {
+        const file = this.app.workspace.getActiveFile();
+        if (!file || file.extension !== "md" && file.extension !== "pdf")
+          return false;
+        if (!checking)
+          void this.askWithContext({ kind: "note", path: file.path });
+        return true;
+      }
+    });
+    this.addCommand({
+      id: "ask-about-selection",
+      name: "Ask about the selection",
+      editorCheckCallback: (checking, editor, ctx) => {
+        const selection = editor.getSelection().trim();
+        if (!selection || !ctx.file)
+          return false;
+        if (!checking)
+          void this.askWithContext({ kind: "selection", path: ctx.file.path, text: selection });
+        return true;
+      }
+    });
+    this.addCommand({
+      id: "new-conversation",
+      name: "Start a new conversation",
+      callback: () => void this.conversationStore.startNewConversation()
+    });
+    this.addCommand({ id: "open-history", name: "Open conversation history", callback: () => this.openHistory() });
+    this.addCommand({
+      id: "stop",
+      name: "Stop the current question",
+      checkCallback: (checking) => {
+        if (!this.conversationStore.isLoading())
+          return false;
+        if (!checking)
+          this.conversationStore.stop();
+        return true;
+      }
+    });
+    this.addCommand({
+      id: "export-last-answer",
+      name: "Export the last answer to a note",
+      checkCallback: (checking) => {
+        const turns = this.conversationStore.getConversation().turns;
+        const last = turns[turns.length - 1];
+        if (!last)
+          return false;
+        if (!checking)
+          void exportAnswerToNote(this.app, last, this.settings.citationsFolder);
+        return true;
+      }
+    });
+  }
+  registerMenus() {
+    this.registerEvent(
+      this.app.workspace.on("file-menu", (menu, file) => {
+        if (file instanceof import_obsidian11.TFolder) {
+          menu.addItem(
+            (item) => item.setTitle("Ask Cited about this folder").setIcon("quote-glyph").onClick(async () => {
+              var _a;
+              return (_a = await this.revealViews()) == null ? void 0 : _a.setScope(file.isRoot() ? "" : file.path);
+            })
+          );
+        } else if (file instanceof import_obsidian11.TFile && (file.extension === "md" || file.extension === "pdf")) {
+          menu.addItem(
+            (item) => item.setTitle("Ask Cited about this note").setIcon("quote-glyph").onClick(() => void this.askWithContext({ kind: "note", path: file.path }))
+          );
+        }
+      })
+    );
+    this.registerEvent(
+      this.app.workspace.on("editor-menu", (menu, editor, info) => {
+        const selection = editor.getSelection().trim();
+        const file = info.file;
+        if (!selection || !file)
+          return;
+        menu.addItem(
+          (item) => item.setTitle("Ask Cited about the selection").setIcon("quote-glyph").onClick(() => void this.askWithContext({ kind: "selection", path: file.path, text: selection }))
+        );
+      })
+    );
+  }
+  async askWithContext(context) {
+    var _a;
+    (_a = await this.revealViews()) == null ? void 0 : _a.setContext(context);
+  }
+  openHistory() {
+    const store = this.conversationStore;
+    new ConversationHistoryModal(
+      this.app,
+      store.listArchived(),
+      (id) => store.openConversation(id),
+      (id) => store.deleteConversation(id)
+    ).open();
   }
   /** Starts claude ahead of the next question in the current conversation,
    *  scoped to `scopePath`, so it's ready when the question is asked. A
@@ -2242,35 +3378,49 @@ var CitedPlugin = class extends import_obsidian8.Plugin {
   }
   getVaultBasePath() {
     const adapter = this.app.vault.adapter;
-    if (!(adapter instanceof import_obsidian8.FileSystemAdapter)) {
+    if (!(adapter instanceof import_obsidian11.FileSystemAdapter)) {
       throw new Error("Cited requires a desktop vault (FileSystemAdapter)");
     }
     return adapter.getBasePath();
   }
   getPluginDir() {
-    return path6.join(this.getVaultBasePath(), this.app.vault.configDir, "plugins", this.manifest.id);
+    return path5.join(this.getVaultBasePath(), this.app.vault.configDir, "plugins", this.manifest.id);
   }
   async getClaudeBin() {
     if (!this.claudeBin)
       this.claudeBin = await resolveClaudeBin();
     return this.claudeBin;
   }
-  async runQuery(question, resumeSessionId, scopePath, callbacks) {
+  /** Obsidian's "Excluded files" list. Not in the public API typings, but
+   *  long-standing and widely relied on. */
+  excludedFilters() {
+    var _a;
+    const vault = this.app.vault;
+    return (_a = vault.getConfig) == null ? void 0 : _a.call(vault, "userIgnoreFilters");
+  }
+  async runQuery(request, resumeSessionId, callbacks, signal) {
+    const { question, scopePath, context } = request;
     const spec = await this.processSpec(scopePath, resumeSessionId);
+    const isExcluded = excludedMatcher(this.excludedFilters());
     const retrievalStartedAt = Date.now();
-    const notes = this.settings.preloadNotes ? await this.findLikelyNotes(question, scopePath) : [];
+    const contextNote = context ? await this.contextNote(context, question) : null;
+    const likely = this.settings.preloadNotes ? await this.findLikelyNotes(question, scopePath, isExcluded) : [];
+    const notes = contextNote ? [contextNote, ...likely.filter((n) => n.path !== contextNote.path)] : likely;
     const retrievalMs = Date.now() - retrievalStartedAt;
     const result = await runVaultQuery({
       spec,
-      prompt: buildVaultQuestionPrompt(question, scopePath, notes),
+      prompt: buildVaultQuestionPrompt(question, scopePath, notes, { context, excluded: excludedEntries(this.excludedFilters()) }),
       callbacks,
-      pool: this.settings.keepClaudeReady ? this.claudePool : void 0
+      pool: this.settings.keepClaudeReady ? this.claudePool : void 0,
+      signal
     });
     const configPrefix = `${this.app.vault.configDir}/`;
+    const allowed = (file) => !file || !file.startsWith(configPrefix) && !isExcluded(file);
     const toolCalls = [
       ...notes.map((note) => ({ toolUseId: "prefetch", toolName: "Prefetch", file: note.path, resultText: note.text })),
-      ...result.toolCalls.filter((call) => !call.file || !call.file.startsWith(configPrefix))
+      ...await this.withPdfText(result.toolCalls.filter((call) => allowed(call.file)))
     ];
+    const steps = [...notes.length ? [`Pre-loaded ${notes.map((n) => n.path).join(", ")}`] : [], ...result.steps];
     const shift = (ms) => ms === null ? null : ms + retrievalMs;
     const t = result.timings;
     const timings = {
@@ -2283,23 +3433,69 @@ var CitedPlugin = class extends import_obsidian8.Plugin {
       prefetchedNotes: notes.length
     };
     console.log("[Cited] pre-loaded notes", notes.map((n) => `${n.path}${n.partial ? " (passages)" : ""}`), `${retrievalMs}ms`);
-    return { ...result, toolCalls, timings };
+    return { ...result, toolCalls, steps, timings };
+  }
+  /** Claude's Read hands it a PDF itself, not text, so there's nothing in
+   *  the transcript to check a PDF citation against: swap in the PDF's
+   *  extracted text (one record per PDF, with its page offsets). */
+  async withPdfText(toolCalls) {
+    var _a;
+    const out = [];
+    const donePdfs = /* @__PURE__ */ new Set();
+    for (const call of toolCalls) {
+      if (!((_a = call.file) == null ? void 0 : _a.toLowerCase().endsWith(".pdf"))) {
+        out.push(call);
+        continue;
+      }
+      if (donePdfs.has(call.file))
+        continue;
+      donePdfs.add(call.file);
+      const file = this.app.vault.getAbstractFileByPath(call.file);
+      if (!(file instanceof import_obsidian11.TFile))
+        continue;
+      try {
+        const pdf = await extractPdfText(this.app, file);
+        out.push({ ...call, resultText: pdf.text, pageStarts: pdf.pageStarts });
+      } catch (err) {
+        console.warn("[Cited] couldn't read PDF text", call.file, err);
+      }
+    }
+    return out;
+  }
+  /** The note or selection a question is about, handed to Claude up front
+   *  (and checked against like any pre-loaded note). */
+  async contextNote(context, question) {
+    if (context.kind === "selection" && context.text)
+      return { path: context.path, text: context.text, partial: true };
+    const file = this.app.vault.getAbstractFileByPath(context.path);
+    if (!(file instanceof import_obsidian11.TFile))
+      return null;
+    if (file.extension === "pdf") {
+      const pdf = await extractPdfText(this.app, file).catch(() => null);
+      if (!pdf)
+        return null;
+      const { text: text2, partial: partial2 } = selectPassages(pdf.text, questionTerms(question), DEFAULT_RANK_OPTIONS.maxTotalChars);
+      return { path: file.path, text: text2, partial: partial2 };
+    }
+    const content = await this.app.vault.cachedRead(file);
+    const { text, partial } = selectPassages(content, questionTerms(question), DEFAULT_RANK_OPTIONS.maxTotalChars);
+    return { path: file.path, text, partial };
   }
   /** The notes most likely to answer `question`, inside `scopePath` if
    *  set, from Obsidian's own file list and metadata cache. A failure here
    *  only costs the head start, so it falls back to no notes. */
-  async findLikelyNotes(question, scopePath) {
+  async findLikelyNotes(question, scopePath, isExcluded) {
     try {
       const prefix = scopePath ? `${scopePath.replace(/\/+$/, "")}/` : null;
-      let files = this.app.vault.getMarkdownFiles().filter((file) => !prefix || file.path.startsWith(prefix));
+      let files = this.app.vault.getMarkdownFiles().filter((file) => (!prefix || file.path.startsWith(prefix)) && !isExcluded(file.path));
       const metadataOnly = (file) => {
         var _a, _b, _c;
-        const cache = this.app.metadataCache.getFileCache(file);
+        const cache2 = this.app.metadataCache.getFileCache(file);
         return {
           path: file.path,
           content: "",
-          headings: (_b = (_a = cache == null ? void 0 : cache.headings) == null ? void 0 : _a.map((h) => h.heading)) != null ? _b : [],
-          tags: (_c = cache && (0, import_obsidian8.getAllTags)(cache)) != null ? _c : []
+          headings: (_b = (_a = cache2 == null ? void 0 : cache2.headings) == null ? void 0 : _a.map((h) => h.heading)) != null ? _b : [],
+          tags: (_c = cache2 && (0, import_obsidian11.getAllTags)(cache2)) != null ? _c : []
         };
       };
       if (files.length > LARGE_VAULT_NOTES) {
@@ -2317,21 +3513,17 @@ var CitedPlugin = class extends import_obsidian8.Plugin {
   }
   statMtime(vaultRelativePath) {
     const file = this.app.vault.getAbstractFileByPath(vaultRelativePath);
-    return file instanceof import_obsidian8.TFile ? file.stat.mtime : null;
+    return file instanceof import_obsidian11.TFile ? file.stat.mtime : null;
   }
   /** Both panels live stacked in the right sidebar, as two sibling panes
    *  sharing one split rather than as tabs: CitedView ("Cited sources") on
-   *  top, ChatView stacked directly below it via createLeafBySplit(...,
-   *  "horizontal", false) off the sources leaf. Order matters -- the
-   *  sources leaf has to exist first so the chat leaf has something to
-   *  split off of. Either panel that's already open is reused, not
-   *  duplicated.
+   *  top, ChatView stacked directly below it. Either panel that's already
+   *  open is reused, not duplicated.
    *
-   *  Backs both the ribbon icon and the "Ask about your vault" command:
-   *  opens whatever is closed, brings both forward, and puts the cursor in
-   *  the question box so the user can start typing straight away. */
+   *  Opens whatever is closed, brings both forward, and puts the cursor in
+   *  the question box. Returns the chat panel. */
   async revealViews() {
-    var _a, _b, _c, _d;
+    var _a, _b, _c;
     const { workspace } = this.app;
     let citedLeaf = (_a = workspace.getLeavesOfType(CITED_VIEW_TYPE)[0]) != null ? _a : null;
     if (!citedLeaf) {
@@ -2340,13 +3532,15 @@ var CitedPlugin = class extends import_obsidian8.Plugin {
     }
     let chatLeaf = (_c = workspace.getLeavesOfType(CHAT_VIEW_TYPE)[0]) != null ? _c : null;
     if (!chatLeaf) {
-      chatLeaf = citedLeaf ? workspace.createLeafBySplit(citedLeaf, "horizontal", false) : (_d = workspace.getRightLeaf(false)) != null ? _d : workspace.getLeaf("tab");
+      chatLeaf = workspace.createLeafBySplit(citedLeaf, "horizontal", false);
       await chatLeaf.setViewState({ type: CHAT_VIEW_TYPE, active: true });
     }
     await workspace.revealLeaf(citedLeaf);
     await workspace.revealLeaf(chatLeaf);
     workspace.setActiveLeaf(chatLeaf, { focus: true });
-    if (chatLeaf.view instanceof ChatView)
-      chatLeaf.view.focusInput();
+    if (!(chatLeaf.view instanceof ChatView))
+      return null;
+    chatLeaf.view.focusInput();
+    return chatLeaf.view;
   }
 };

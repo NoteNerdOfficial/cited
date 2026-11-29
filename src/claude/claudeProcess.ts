@@ -33,6 +33,27 @@ export interface ProcessSpec {
   resumeSessionId: string | null;
 }
 
+/** A question that ended with a failed `result` event. Carries what the
+ *  run had gathered so far, so a recoverable failure (running out of
+ *  search turns) can still be answered from it. */
+export class ClaudeResultError extends Error {
+  constructor(message: string, readonly subtype: string | null, readonly partial: Omit<AskResult, "timings">) {
+    super(message);
+  }
+}
+
+/** The user pressed Stop. */
+export class QueryCancelledError extends Error {
+  constructor() {
+    super("Stopped.");
+  }
+}
+
+/** Sent after Claude runs out of search turns: the conversation still holds
+ *  everything it read, so it can answer from that instead of failing. */
+const OUT_OF_TURNS_PROMPT =
+  "You've used all your search turns. Don't use any more tools. Answer the original question now from what you've already found, in exactly the same two-part format (answer, then the citations line and JSON). If what you found only partly answers it, say what's missing.";
+
 /** The spec minus the conversation: what has to match for reuse. */
 function launchKey(spec: ProcessSpec): string {
   const { resumeSessionId: _ignored, ...rest } = spec;
@@ -168,6 +189,13 @@ export class ClaudeProcess {
     });
   }
 
+  /** Abandons the current question (Stop) and shuts the process down: its
+   *  conversation state mid-answer isn't something to build on. */
+  cancel(): void {
+    this.fail(new QueryCancelledError());
+    this.kill();
+  }
+
   kill(): void {
     if (this.exited) return;
     this.child.stdin.end();
@@ -217,7 +245,7 @@ export class ClaudeProcess {
     if (result.sessionId) this.sessionId = result.sessionId;
     if (!result.rawAnswer && result.resultErrorInfo) {
       const hint = AUTH_FAILURE_PATTERN.test(result.resultErrorInfo) ? authTokenHint(this.spec.authToken, true) : "";
-      q.reject(new Error(`Cited: ${result.resultErrorInfo}${hint}`));
+      q.reject(new ClaudeResultError(`Cited: ${result.resultErrorInfo}${hint}`, result.resultSubtype, result));
       return;
     }
     const since = (at: number | null) => (at === null ? null : at - q.startedAt);
@@ -359,6 +387,8 @@ export interface VaultQueryOptions {
   /** Reuse a ready process when one matches. Without a pool, a process is
    *  started for this one question and closed after it. */
   pool?: ClaudePool;
+  /** Aborting stops the question (and its process). */
+  signal?: AbortSignal;
 }
 
 /**
@@ -370,11 +400,42 @@ export interface VaultQueryOptions {
  */
 export async function runVaultQuery(options: VaultQueryOptions): Promise<QueryRunResult> {
   const startedAt = Date.now();
-  const { spec, pool } = options;
+  const { spec, pool, signal } = options;
+  if (signal?.aborted) throw new QueryCancelledError();
   const { process: claude, warm } = pool ? await pool.acquire(spec) : { process: await ClaudeProcess.start(spec), warm: false };
   const prepMs = Date.now() - startedAt;
+  const onAbort = () => claude.cancel();
+  signal?.addEventListener("abort", onAbort);
   try {
-    const result = await claude.ask(options.prompt, options.callbacks);
+    if (signal?.aborted) throw new QueryCancelledError();
+    let result: AskResult;
+    let partial = false;
+    try {
+      result = await claude.ask(options.prompt, options.callbacks);
+    } catch (err) {
+      if (!(err instanceof ClaudeResultError) || err.subtype !== "error_max_turns" || !claude.alive || signal?.aborted) throw err;
+      // Out of search turns: ask for an answer from what it already read.
+      // Its earlier tool calls are still the evidence citations are
+      // checked against.
+      const askedAt = Date.now();
+      const recovery = await claude.ask(OUT_OF_TURNS_PROMPT, options.callbacks);
+      const offset = askedAt - startedAt - prepMs;
+      const shiftBy = (ms: number | null) => (ms === null ? null : ms + offset);
+      result = {
+        ...recovery,
+        toolCalls: [...err.partial.toolCalls, ...recovery.toolCalls],
+        steps: [...err.partial.steps, ...recovery.steps],
+        sessionId: recovery.sessionId ?? err.partial.sessionId,
+        timings: {
+          ...recovery.timings,
+          totalMs: recovery.timings.totalMs + offset,
+          readyMs: shiftBy(recovery.timings.readyMs),
+          answerStartMs: shiftBy(recovery.timings.answerStartMs),
+          citationsStartMs: shiftBy(recovery.timings.citationsStartMs),
+        },
+      };
+      partial = true;
+    }
     // Marks from ask() count from when the question was written; shift
     // them to count from when this call started.
     const shift = (ms: number | null) => (ms === null ? null : ms + prepMs);
@@ -389,8 +450,9 @@ export async function runVaultQuery(options: VaultQueryOptions): Promise<QueryRu
       warmStart: warm,
     };
     console.log("[Cited] query timings", timings);
-    return { ...result, timings };
+    return { ...result, partial, timings };
   } finally {
+    signal?.removeEventListener("abort", onAbort);
     if (pool) pool.release();
     else claude.kill();
   }
