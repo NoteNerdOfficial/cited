@@ -119,6 +119,84 @@ function isEnoent(err) {
   return typeof err === "object" && err !== null && "code" in err && err.code === "ENOENT";
 }
 
+// src/claude/streamText.ts
+var CITATIONS_DELIMITER = "===CITATIONS===";
+function visibleAnswerText(raw) {
+  const delimiterIndex = raw.indexOf(CITATIONS_DELIMITER);
+  if (delimiterIndex !== -1)
+    return { text: raw.slice(0, delimiterIndex).trimEnd(), phase: "citations" };
+  if (raw.trimStart().startsWith("{"))
+    return { text: "", phase: raw.trim() ? "writing" : "searching" };
+  let text = raw;
+  for (let len = Math.min(CITATIONS_DELIMITER.length - 1, raw.length); len > 0; len--) {
+    if (raw.endsWith(CITATIONS_DELIMITER.slice(0, len))) {
+      text = raw.slice(0, raw.length - len);
+      break;
+    }
+  }
+  text = text.trimEnd();
+  return { text, phase: text ? "writing" : "searching" };
+}
+var StreamTextTracker = class {
+  constructor() {
+    this.text = "";
+    this.messages = [];
+    this.citationsAt = null;
+  }
+  /** Returns the current message's full text when it changed, else null. */
+  handle(streamEvent, now) {
+    var _a, _b;
+    if (!streamEvent || typeof streamEvent !== "object")
+      return null;
+    const se = streamEvent;
+    if (se.type === "message_start") {
+      this.messages.push({ firstTextAt: null, hasToolUse: false });
+      return this.clear();
+    }
+    const current = this.messages[this.messages.length - 1];
+    if (!current)
+      return null;
+    if (se.type === "content_block_start" && ((_a = se.content_block) == null ? void 0 : _a.type) === "tool_use") {
+      current.hasToolUse = true;
+      return this.clear();
+    }
+    if (se.type === "content_block_delta" && ((_b = se.delta) == null ? void 0 : _b.type) === "text_delta" && typeof se.delta.text === "string") {
+      if (!se.delta.text)
+        return null;
+      if (current.firstTextAt === null)
+        current.firstTextAt = now;
+      this.text += se.delta.text;
+      if (this.citationsAt === null && this.text.includes(CITATIONS_DELIMITER))
+        this.citationsAt = now;
+      return this.text;
+    }
+    return null;
+  }
+  /** When the final answer's first text arrived: the last message that had
+   *  text and called no tool. */
+  answerStartedAt() {
+    for (let i = this.messages.length - 1; i >= 0; i--) {
+      const m = this.messages[i];
+      if (m.firstTextAt !== null && !m.hasToolUse)
+        return m.firstTextAt;
+    }
+    return null;
+  }
+  citationsStartedAt() {
+    return this.citationsAt;
+  }
+  /** Assistant messages that called at least one tool. */
+  searchTurns() {
+    return this.messages.filter((m) => m.hasToolUse).length;
+  }
+  clear() {
+    if (!this.text)
+      return null;
+    this.text = "";
+    return "";
+  }
+};
+
 // src/claude/queryVault.ts
 var TIMEOUT_MS = 3e5;
 var TEST_TIMEOUT_MS = 3e4;
@@ -198,6 +276,7 @@ function parseTranscript(lines, vaultBasePath, cwd, maxTurns) {
   let rawAnswer = "";
   let sessionId = null;
   let resultErrorInfo = null;
+  let apiMs = null;
   for (const line of lines) {
     if (!line.trim())
       continue;
@@ -242,6 +321,8 @@ function parseTranscript(lines, vaultBasePath, cwd, maxTurns) {
         });
       }
     } else if (event.type === "result") {
+      if (typeof event.duration_api_ms === "number")
+        apiMs = event.duration_api_ms;
       if (typeof event.result === "string" && !event.is_error) {
         rawAnswer = event.result;
       } else if (event.subtype === "error_max_turns") {
@@ -253,14 +334,16 @@ function parseTranscript(lines, vaultBasePath, cwd, maxTurns) {
       sessionId = event.session_id;
     }
   }
-  return { rawAnswer, toolCalls, sessionId, resultErrorInfo };
+  return { rawAnswer, toolCalls, sessionId, resultErrorInfo, apiMs };
 }
-async function runVaultQuery(claudeBin, vaultBasePath, prompt, maxTurns, scopePath, resumeSessionId, onProgress, authToken) {
+async function runVaultQuery(claudeBin, vaultBasePath, prompt, maxTurns, scopePath, resumeSessionId, callbacks, authToken) {
+  const startedAt = Date.now();
   const queryCwd = scopePath ? path2.join(vaultBasePath, scopePath) : vaultBasePath;
   if (scopePath && (!(0, import_fs2.existsSync)(queryCwd) || !(0, import_fs2.statSync)(queryCwd).isDirectory())) {
     throw new Error(`Cited: scope folder "${scopePath}" doesn't exist in this vault.`);
   }
   const env = await buildSpawnEnv(authToken);
+  const prepMs = Date.now() - startedAt;
   return new Promise((resolve, reject) => {
     const args = [
       "-p",
@@ -278,6 +361,9 @@ async function runVaultQuery(claudeBin, vaultBasePath, prompt, maxTurns, scopePa
       "--output-format",
       "stream-json",
       "--verbose",
+      // Token-by-token stream_event lines, so the answer can be shown while
+      // it's being written rather than only once the whole run is done.
+      "--include-partial-messages",
       "--max-turns",
       String(maxTurns),
       ...NON_INTERACTIVE_ARGS
@@ -300,17 +386,37 @@ async function runVaultQuery(claudeBin, vaultBasePath, prompt, maxTurns, scopePa
       reject(new Error(`Cited: claude timed out after ${TIMEOUT_MS / 1e3}s.${authTokenHint(authToken, false)}`));
     }, TIMEOUT_MS);
     let turn = 0;
+    let readyAt = null;
+    let model = null;
+    const textTracker = new StreamTextTracker();
     const rl = readline.createInterface({ input: child.stdout });
     rl.on("line", (line) => {
-      rawLines.push(line);
-      if (!onProgress || !line.trim())
+      var _a;
+      if (!line.trim())
         return;
       let event;
       try {
         event = JSON.parse(line);
       } catch (e) {
+        rawLines.push(line);
         return;
       }
+      const now = Date.now();
+      if (event.type === "stream_event") {
+        const text = textTracker.handle(event.event, now);
+        if (text !== null)
+          (_a = callbacks == null ? void 0 : callbacks.onAnswerText) == null ? void 0 : _a.call(callbacks, text);
+        return;
+      }
+      rawLines.push(line);
+      if (event.type === "system" && event.subtype === "init" && readyAt === null) {
+        readyAt = now;
+        if (typeof event.model === "string")
+          model = event.model;
+      }
+      const onProgress = callbacks == null ? void 0 : callbacks.onProgress;
+      if (!onProgress)
+        return;
       if (event.type !== "assistant")
         return;
       turn++;
@@ -340,14 +446,26 @@ async function runVaultQuery(claudeBin, vaultBasePath, prompt, maxTurns, scopePa
         return;
       settled = true;
       clearTimeout(timer);
-      const result = parseTranscript(rawLines, vaultBasePath, queryCwd, maxTurns);
+      const { apiMs, ...result } = parseTranscript(rawLines, vaultBasePath, queryCwd, maxTurns);
+      const sinceStart = (at) => at === null ? null : at - startedAt;
+      const timings = {
+        totalMs: Date.now() - startedAt,
+        prepMs,
+        readyMs: sinceStart(readyAt),
+        answerStartMs: sinceStart(textTracker.answerStartedAt()),
+        citationsStartMs: sinceStart(textTracker.citationsStartedAt()),
+        searchTurns: textTracker.searchTurns(),
+        apiMs,
+        model
+      };
+      console.log("[Cited] query timings", timings);
       if (code !== 0 && !result.rawAnswer) {
         const detail = (_a = result.resultErrorInfo) != null ? _a : stderr ? stderr.slice(0, 2e3) : null;
         const hint = detail && AUTH_FAILURE_PATTERN.test(detail) ? authTokenHint(authToken, true) : "";
         reject(new Error(`Cited: claude exited with code ${code}${detail ? `: ${detail}` : ""}${hint}`));
         return;
       }
-      resolve(result);
+      resolve({ ...result, timings });
     });
   });
 }
@@ -412,12 +530,17 @@ Your search is already restricted to the "${scopePath}" folder -- that's your cu
 
 Question: ${question}
 
-Once you're confident in your answer, respond with ONLY a raw JSON object, no markdown fences, no explanation outside the JSON, in exactly this shape:
+Don't narrate your search -- no "Let me look..." text between tool calls. Only write text once you're giving the final answer.
+
+Once you're confident, reply in exactly two parts, in this order:
+
+1. The answer itself, for the user, as plain text or simple markdown. Start with the answer directly, no preamble -- it's shown to the user while you write it.
+
+2. Then a line containing exactly ${CITATIONS_DELIMITER} and, after it, ONLY a raw JSON object (no markdown fences, nothing after it) in exactly this shape:
 {
-  "answer": "<your answer, plain text or simple markdown>",
   "claims": [
     {
-      "text": "<a specific claim or sentence, copied verbatim/word-for-word from your answer above -- must be an exact substring of "answer", not a paraphrase of it>",
+      "text": "<a specific claim or sentence, copied verbatim/word-for-word from your answer above -- must be an exact substring of the answer, not a paraphrase of it>",
       "citations": [
         { "file": "<vault-relative path you actually opened with Read or matched with Grep>", "excerpt": "<the specific text from that file supporting this claim>", "type": "quote" or "inferred" }
       ]
@@ -425,9 +548,9 @@ Once you're confident in your answer, respond with ONLY a raw JSON object, no ma
   ]
 }
 
-"quote" means the excerpt is copied verbatim from the file. "inferred" means you synthesized or paraphrased across the passage rather than quoting it -- the excerpt should still be the specific passage you drew on, just not necessarily an exact substring. Each claim's own "text" field must always be an exact substring of "answer" though, regardless of the citation type -- this is what lets the app link a claim back to the right spot in your answer, so never summarize or reword it there.
+"quote" means the excerpt is copied verbatim from the file. "inferred" means you synthesized or paraphrased across the passage rather than quoting it -- the excerpt should still be the specific passage you drew on, just not necessarily an exact substring. Each claim's own "text" field must always be an exact substring of the answer though, regardless of the citation type -- this is what lets the app link a claim back to the right spot in your answer, so never summarize or reword it there.
 
-Every "file" must be a file you actually opened with Read or matched with Grep during this turn -- never cite a file you didn't look at. If part of your answer isn't backed by a specific vault file, just omit citations for that claim (or omit the claim from the list entirely) rather than inventing one. If nothing in the vault is relevant, return an empty claims array.`;
+Every "file" must be a file you actually opened with Read or matched with Grep during this turn -- never cite a file you didn't look at. If part of your answer isn't backed by a specific vault file, just omit citations for that claim (or omit the claim from the list entirely) rather than inventing one. If nothing in the vault is relevant, say so in the answer and return an empty claims array.`;
 }
 function parseJsonLoose(text) {
   try {
@@ -443,13 +566,25 @@ function parseJsonLoose(text) {
   }
   return null;
 }
+function splitAnswer(rawAnswer) {
+  const delimiterIndex = rawAnswer.indexOf(CITATIONS_DELIMITER);
+  if (delimiterIndex !== -1) {
+    const answer = rawAnswer.slice(0, delimiterIndex).trim();
+    const citations = parseJsonLoose(rawAnswer.slice(delimiterIndex + CITATIONS_DELIMITER.length).trim());
+    return { answer: answer || "(no response)", claims: citations == null ? void 0 : citations.claims };
+  }
+  const legacy = parseJsonLoose(rawAnswer);
+  if (legacy && typeof legacy.answer === "string")
+    return { answer: legacy.answer, claims: legacy.claims };
+  return null;
+}
 function isWithinScope(file, scopePath) {
   const normalizedScope = scopePath.replace(/\/+$/, "");
   return file === normalizedScope || file.startsWith(`${normalizedScope}/`);
 }
 function parseVaultAnswer(question, turnId, rawAnswer, toolCalls, scopePath) {
-  const parsed = parseJsonLoose(rawAnswer);
-  if (!parsed || typeof parsed.answer !== "string") {
+  const parsed = splitAnswer(rawAnswer);
+  if (!parsed) {
     return {
       turnId,
       question,
@@ -573,6 +708,7 @@ var ConversationStore = class extends TypedEmitter {
     this.loaded = false;
     this.turnCounter = 0;
     this.progress = null;
+    this.pending = null;
     this.current = this.newConversation();
   }
   async load() {
@@ -604,18 +740,33 @@ var ConversationStore = class extends TypedEmitter {
   getProgress() {
     return this.progress;
   }
+  /** The question currently being answered, shown straight away, with the
+   *  answer text streamed so far. Null when nothing is running. */
+  getPending() {
+    return this.pending;
+  }
   async askQuestion(question, scopePath = null) {
     this.loading = true;
     this.error = null;
     this.progress = null;
+    this.pending = { question, scopePath, answerText: "" };
     this.emit("change");
     const turnId = `turn${++this.turnCounter}`;
     try {
-      const result = await this.runQuery(question, this.current.sessionId, scopePath, (progress) => {
-        this.progress = progress;
-        this.emit("change");
+      const result = await this.runQuery(question, this.current.sessionId, scopePath, {
+        onProgress: (progress) => {
+          this.progress = progress;
+          this.emit("change");
+        },
+        onAnswerText: (text) => {
+          if (!this.pending)
+            return;
+          this.pending.answerText = text;
+          this.emit("stream");
+        }
       });
       const answer = parseVaultAnswer(question, turnId, result.rawAnswer, result.toolCalls, scopePath);
+      answer.timings = result.timings;
       for (const claim of answer.claims) {
         for (const citation of claim.citations) {
           citation.capturedMtime = this.statMtime(citation.file);
@@ -626,10 +777,12 @@ var ConversationStore = class extends TypedEmitter {
         this.current.sessionId = result.sessionId;
       this.loading = false;
       this.progress = null;
+      this.pending = null;
       await this.persist();
     } catch (err) {
       this.loading = false;
       this.progress = null;
+      this.pending = null;
       this.error = errorMessage(err);
     }
     this.emit("change");
@@ -685,6 +838,11 @@ var ConversationStore = class extends TypedEmitter {
     this.current = reopened;
     this.error = null;
     void this.persist();
+    this.emit("change");
+  }
+  /** Redraws the panels without changing anything -- e.g. after a display
+   *  setting changed. */
+  refresh() {
     this.emit("change");
   }
   /** ChatView calls this when an inline marker is clicked; CitedView
@@ -1196,6 +1354,27 @@ var FolderSuggest = class extends import_obsidian5.AbstractInputSuggest {
 
 // src/views/ChatView.ts
 var CHAT_VIEW_TYPE = "cited-chat";
+var LIVE_RENDER_MS = 80;
+function seconds(ms) {
+  return `${(ms / 1e3).toFixed(1)}s`;
+}
+function formatTimings(t) {
+  const head = [t.answerStartMs !== null ? `First text ${seconds(t.answerStartMs)}` : null, `total ${seconds(t.totalMs)}`].filter(Boolean).join(" \xB7 ");
+  const phases = [];
+  if (t.readyMs !== null)
+    phases.push(`start-up ${seconds(t.readyMs)}`);
+  if (t.readyMs !== null && t.answerStartMs !== null) {
+    const turns = t.searchTurns === 1 ? "1 turn" : `${t.searchTurns} turns`;
+    phases.push(`searching ${seconds(t.answerStartMs - t.readyMs)} (${turns})`);
+  }
+  if (t.answerStartMs !== null && t.citationsStartMs !== null) {
+    phases.push(`answer ${seconds(t.citationsStartMs - t.answerStartMs)}`);
+    phases.push(`sources ${seconds(t.totalMs - t.citationsStartMs)}`);
+  }
+  if (t.model)
+    phases.push(t.model);
+  return phases.length ? `${head} \u2014 ${phases.join(" \xB7 ")}` : head;
+}
 var ChatView = class extends import_obsidian6.ItemView {
   constructor(leaf, plugin) {
     super(leaf);
@@ -1211,6 +1390,16 @@ var ChatView = class extends import_obsidian6.ItemView {
     // the whole vault. Preserved across re-renders for the same reason as
     // draftText above.
     this.draftScopePath = "";
+    // The answer being streamed in. The element outlives full re-renders (it's
+    // re-attached, not rebuilt) so a progress update mid-answer doesn't make
+    // the text flicker. Markdown is re-rendered at most every LIVE_RENDER_MS.
+    this.historyEl = null;
+    this.liveAnswerEl = null;
+    this.liveComponent = null;
+    this.liveRenderedText = "";
+    this.liveRenderSeq = 0;
+    this.liveRenderTimer = null;
+    this.livePhase = "searching";
     this.render = () => {
       const container = this.contentEl;
       container.empty();
@@ -1221,8 +1410,12 @@ var ChatView = class extends import_obsidian6.ItemView {
       headerActions.createEl("button", { text: "History", cls: "cited-btn-outline" }).addEventListener("click", () => this.openHistory());
       headerActions.createEl("button", { text: "New conversation", cls: "cited-btn-solid" }).addEventListener("click", () => void this.plugin.conversationStore.startNewConversation());
       const history = container.createDiv({ cls: "cited-chat-history" });
+      this.historyEl = history;
       const conversation = this.plugin.conversationStore.getConversation();
       const loading = this.plugin.conversationStore.isLoading();
+      const pending = loading ? this.plugin.conversationStore.getPending() : null;
+      if (!pending)
+        this.resetLiveAnswer();
       if (conversation.turns.length === 0 && !loading) {
         history.createDiv({ cls: "cited-status", text: "Ask a question about your vault to get started." });
       }
@@ -1232,10 +1425,24 @@ var ChatView = class extends import_obsidian6.ItemView {
       const error = this.plugin.conversationStore.getError();
       if (error)
         history.createDiv({ cls: "cited-status cited-status-error", text: `Error: ${error}` });
+      if (pending)
+        this.renderPendingTurn(history, pending);
       if (loading)
         this.renderProgress(history);
       history.scrollTop = history.scrollHeight;
       this.renderInputRow(container, loading);
+    };
+    this.onStream = () => {
+      const pending = this.plugin.conversationStore.getPending();
+      if (!pending)
+        return;
+      const { phase } = visibleAnswerText(pending.answerText);
+      if (phase !== this.livePhase) {
+        this.livePhase = phase;
+        this.render();
+        return;
+      }
+      this.scheduleLiveRender();
     };
   }
   getViewType() {
@@ -1249,10 +1456,13 @@ var ChatView = class extends import_obsidian6.ItemView {
   }
   async onOpen() {
     this.plugin.conversationStore.on("change", this.render);
+    this.plugin.conversationStore.on("stream", this.onStream);
     this.render();
   }
   async onClose() {
     this.plugin.conversationStore.off("change", this.render);
+    this.plugin.conversationStore.off("stream", this.onStream);
+    this.resetLiveAnswer();
   }
   /** Live "how far along is it" status while a query is running, built from
    *  ConversationStore's progress state (populated turn-by-turn as the
@@ -1262,6 +1472,13 @@ var ChatView = class extends import_obsidian6.ItemView {
   renderProgress(container) {
     const progress = this.plugin.conversationStore.getProgress();
     const wrapper = container.createDiv({ cls: "cited-status cited-progress" });
+    if (this.livePhase !== "searching") {
+      wrapper.createDiv({
+        cls: "cited-progress-label",
+        text: this.livePhase === "writing" ? "Writing the answer\u2026" : "Attaching sources\u2026"
+      });
+      return;
+    }
     if (!progress) {
       wrapper.createDiv({ cls: "cited-progress-label", text: "Starting search\u2026" });
       return;
@@ -1277,6 +1494,66 @@ var ChatView = class extends import_obsidian6.ItemView {
       text: overBudget ? `Wrapping up \u2014 ${progress.label}` : `${percent}% \u2014 ${progress.label}`
     });
   }
+  /** The question being answered, shown as soon as it's asked, with the
+   *  answer filling in below it as Claude writes it. */
+  renderPendingTurn(container, pending) {
+    const turnEl = container.createDiv({ cls: "cited-turn is-pending" });
+    if (pending.scopePath) {
+      turnEl.createDiv({ cls: "cited-badge cited-badge-scope", text: `in ${pending.scopePath}` });
+    }
+    turnEl.createDiv({ cls: "cited-turn-question", text: pending.question });
+    if (!this.liveAnswerEl)
+      this.liveAnswerEl = createDiv({ cls: "cited-turn-answer cited-turn-answer-live" });
+    turnEl.appendChild(this.liveAnswerEl);
+    this.scheduleLiveRender();
+  }
+  scheduleLiveRender() {
+    if (this.liveRenderTimer !== null)
+      return;
+    this.liveRenderTimer = window.setTimeout(() => {
+      this.liveRenderTimer = null;
+      void this.renderLiveAnswer();
+    }, LIVE_RENDER_MS);
+  }
+  async renderLiveAnswer() {
+    const el = this.liveAnswerEl;
+    const pending = this.plugin.conversationStore.getPending();
+    if (!el || !pending)
+      return;
+    const { text } = visibleAnswerText(pending.answerText);
+    if (text === this.liveRenderedText)
+      return;
+    this.liveRenderedText = text;
+    const seq = ++this.liveRenderSeq;
+    const component = new import_obsidian6.Component();
+    this.addChild(component);
+    const staging = createDiv();
+    await import_obsidian6.MarkdownRenderer.render(this.app, text, staging, "", component);
+    if (seq !== this.liveRenderSeq || el !== this.liveAnswerEl) {
+      this.removeChild(component);
+      return;
+    }
+    const history = this.historyEl;
+    const nearBottom = history ? history.scrollHeight - history.scrollTop - history.clientHeight < 48 : false;
+    el.replaceChildren(...Array.from(staging.childNodes));
+    if (this.liveComponent)
+      this.removeChild(this.liveComponent);
+    this.liveComponent = component;
+    if (history && nearBottom)
+      history.scrollTop = history.scrollHeight;
+  }
+  resetLiveAnswer() {
+    if (this.liveRenderTimer !== null)
+      window.clearTimeout(this.liveRenderTimer);
+    this.liveRenderTimer = null;
+    if (this.liveComponent)
+      this.removeChild(this.liveComponent);
+    this.liveComponent = null;
+    this.liveAnswerEl = null;
+    this.liveRenderedText = "";
+    this.liveRenderSeq++;
+    this.livePhase = "searching";
+  }
   renderTurn(container, turn) {
     const turnEl = container.createDiv({ cls: "cited-turn" });
     if (turn.scopePath) {
@@ -1287,6 +1564,9 @@ var ChatView = class extends import_obsidian6.ItemView {
     void import_obsidian6.MarkdownRenderer.render(this.app, turn.answer, answerEl, "", this).then(() => {
       insertDomMarkers(answerEl, turn.claims, (claimId) => this.plugin.conversationStore.focusClaim(claimId));
     });
+    if (this.plugin.settings.showTimings && turn.timings) {
+      turnEl.createDiv({ cls: "cited-turn-timings", text: formatTimings(turn.timings) });
+    }
     if (turn.claims.length > 0) {
       const actions = turnEl.createDiv({ cls: "cited-turn-actions" });
       actions.createEl("button", { text: "Export to note", cls: "cited-btn-accent" }).addEventListener("click", () => {
@@ -1359,7 +1639,8 @@ var DEFAULT_SETTINGS = {
   citationsFolder: "Citations",
   openChatOnLaunch: true,
   openSourcesOnLaunch: true,
-  claudeAuthToken: ""
+  claudeAuthToken: "",
+  showTimings: false
 };
 var MIN_MAX_TURNS = 1;
 var MAX_MAX_TURNS = 30;
@@ -1383,6 +1664,13 @@ var CitedSettingTab = class extends import_obsidian7.PluginSettingTab {
       (text) => text.setPlaceholder("e.g. Citations").setValue(this.plugin.settings.citationsFolder).onChange(async (value) => {
         this.plugin.settings.citationsFolder = value.trim();
         await this.plugin.saveSettings();
+      })
+    );
+    new import_obsidian7.Setting(containerEl).setName("Show response timing").setDesc("Show under each answer how long it took and where the time went: starting Claude, searching, writing the answer, and attaching sources.").addToggle(
+      (toggle) => toggle.setValue(this.plugin.settings.showTimings).onChange(async (value) => {
+        this.plugin.settings.showTimings = value;
+        await this.plugin.saveSettings();
+        this.plugin.conversationStore.refresh();
       })
     );
     new import_obsidian7.Setting(containerEl).setName("Open on launch").setHeading();
@@ -1466,7 +1754,7 @@ var CitedPlugin = class extends import_obsidian8.Plugin {
     this.addSettingTab(new CitedSettingTab(this.app, this));
     this.conversationStore = new ConversationStore(
       path5.join(this.getPluginDir(), "conversations.json"),
-      (question, resumeSessionId, scopePath, onProgress) => this.runQuery(question, resumeSessionId, scopePath, onProgress),
+      (question, resumeSessionId, scopePath, callbacks) => this.runQuery(question, resumeSessionId, scopePath, callbacks),
       (vaultRelativePath) => this.statMtime(vaultRelativePath)
     );
     await this.conversationStore.load();
@@ -1507,10 +1795,10 @@ var CitedPlugin = class extends import_obsidian8.Plugin {
       this.claudeBin = await resolveClaudeBin();
     return this.claudeBin;
   }
-  async runQuery(question, resumeSessionId, scopePath, onProgress) {
+  async runQuery(question, resumeSessionId, scopePath, callbacks) {
     const claudeBin = await this.getClaudeBin();
     const prompt = buildVaultQuestionPrompt(question, scopePath);
-    return runVaultQuery(claudeBin, this.getVaultBasePath(), prompt, this.settings.maxTurns, scopePath, resumeSessionId, onProgress, this.settings.claudeAuthToken || void 0);
+    return runVaultQuery(claudeBin, this.getVaultBasePath(), prompt, this.settings.maxTurns, scopePath, resumeSessionId, callbacks, this.settings.claudeAuthToken || void 0);
   }
   statMtime(vaultRelativePath) {
     const file = this.app.vault.getAbstractFileByPath(vaultRelativePath);

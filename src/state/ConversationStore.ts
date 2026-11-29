@@ -1,7 +1,7 @@
 import * as fs from "fs/promises";
 import * as path from "path";
 import { Conversation } from "../model";
-import { QueryProgress, QueryRunResult } from "../claude/queryVault";
+import { QueryCallbacks, QueryProgress, QueryRunResult } from "../claude/queryVault";
 import { parseVaultAnswer } from "../claude/parseAnswer";
 import { TypedEmitter } from "../util/emitter";
 import { errorMessage, isEnoent } from "../util/errors";
@@ -10,8 +10,13 @@ export type QueryRunner = (
   question: string,
   resumeSessionId: string | null,
   scopePath: string | null,
-  onProgress: (progress: QueryProgress) => void
+  callbacks: QueryCallbacks
 ) => Promise<QueryRunResult>;
+export interface PendingTurn {
+  question: string;
+  scopePath: string | null;
+  answerText: string;
+}
 export type MtimeLookup = (vaultRelativePath: string) => number | null;
 
 // A conversation left running indefinitely is bounded by the user starting
@@ -28,6 +33,10 @@ const MAX_ARCHIVED_CONVERSATIONS = 50;
  */
 type ConversationStoreEvents = {
   change: [];
+  /** The in-progress answer text grew. Separate from "change" so the chat
+   *  panel can update one element in place instead of rebuilding
+   *  everything on each streamed token. */
+  stream: [];
   "focus-claim": [string];
 };
 
@@ -39,6 +48,7 @@ export class ConversationStore extends TypedEmitter<ConversationStoreEvents> {
   private loaded = false;
   private turnCounter = 0;
   private progress: QueryProgress | null = null;
+  private pending: PendingTurn | null = null;
 
   constructor(private logFilePath: string, private runQuery: QueryRunner, private statMtime: MtimeLookup) {
     super();
@@ -75,19 +85,34 @@ export class ConversationStore extends TypedEmitter<ConversationStoreEvents> {
     return this.progress;
   }
 
+  /** The question currently being answered, shown straight away, with the
+   *  answer text streamed so far. Null when nothing is running. */
+  getPending(): PendingTurn | null {
+    return this.pending;
+  }
+
   async askQuestion(question: string, scopePath: string | null = null): Promise<void> {
     this.loading = true;
     this.error = null;
     this.progress = null;
+    this.pending = { question, scopePath, answerText: "" };
     this.emit("change");
 
     const turnId = `turn${++this.turnCounter}`;
     try {
-      const result = await this.runQuery(question, this.current.sessionId, scopePath, (progress) => {
-        this.progress = progress;
-        this.emit("change");
+      const result = await this.runQuery(question, this.current.sessionId, scopePath, {
+        onProgress: (progress) => {
+          this.progress = progress;
+          this.emit("change");
+        },
+        onAnswerText: (text) => {
+          if (!this.pending) return;
+          this.pending.answerText = text;
+          this.emit("stream");
+        },
       });
       const answer = parseVaultAnswer(question, turnId, result.rawAnswer, result.toolCalls, scopePath);
+      answer.timings = result.timings;
       for (const claim of answer.claims) {
         for (const citation of claim.citations) {
           citation.capturedMtime = this.statMtime(citation.file);
@@ -97,10 +122,12 @@ export class ConversationStore extends TypedEmitter<ConversationStoreEvents> {
       if (result.sessionId) this.current.sessionId = result.sessionId;
       this.loading = false;
       this.progress = null;
+      this.pending = null;
       await this.persist();
     } catch (err) {
       this.loading = false;
       this.progress = null;
+      this.pending = null;
       this.error = errorMessage(err);
     }
     this.emit("change");
@@ -157,6 +184,12 @@ export class ConversationStore extends TypedEmitter<ConversationStoreEvents> {
     this.current = reopened;
     this.error = null;
     void this.persist();
+    this.emit("change");
+  }
+
+  /** Redraws the panels without changing anything -- e.g. after a display
+   *  setting changed. */
+  refresh(): void {
     this.emit("change");
   }
 

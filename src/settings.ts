@@ -24,6 +24,10 @@ export interface CitedSettings {
    *  spawned claude as CLAUDE_CODE_OAUTH_TOKEN. Empty means use the normal
    *  Keychain-based Claude Code login. */
   claudeAuthToken: string;
+  /** Shows a dim timing breakdown under each answer (start-up, searching,
+   *  writing, sources). Every query's timings are also logged to the
+   *  developer console regardless. */
+  showTimings: boolean;
 }
 
 export const DEFAULT_SETTINGS: CitedSettings = {
@@ -32,6 +36,7 @@ export const DEFAULT_SETTINGS: CitedSettings = {
   openChatOnLaunch: true,
   openSourcesOnLaunch: true,
   claudeAuthToken: "",
+  showTimings: false,
 };
 
 export const MIN_MAX_TURNS = 1;
@@ -72,6 +77,17 @@ export class CitedSettingTab extends PluginSettingTab {
             this.plugin.settings.citationsFolder = value.trim();
             await this.plugin.saveSettings();
           })
+      );
+
+    new Setting(containerEl)
+      .setName("Show response timing")
+      .setDesc("Show under each answer how long it took and where the time went: starting Claude, searching, writing the answer, and attaching sources.")
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings.showTimings).onChange(async (value) => {
+          this.plugin.settings.showTimings = value;
+          await this.plugin.saveSettings();
+          this.plugin.conversationStore.refresh();
+        })
       );
 
     new Setting(containerEl).setName("Open on launch").setHeading();

@@ -5,6 +5,8 @@ import * as path from "path";
 import { tmpdir } from "os";
 import { isEnoent } from "../util/errors";
 import { resolveLoginShellEnv } from "./claudeBin";
+import { StreamTextTracker } from "./streamText";
+import type { QueryTimings } from "../model";
 
 export interface ToolCallRecord {
   toolUseId: string;
@@ -32,6 +34,14 @@ export interface QueryProgress {
   label: string;
 }
 
+export interface QueryCallbacks {
+  onProgress?: (progress: QueryProgress) => void;
+  /** The current assistant message's full text so far, each time it grows
+   *  (or "" when it's cleared because the message turned out to be search
+   *  narration before a tool call). Filter it with visibleAnswerText. */
+  onAnswerText?: (text: string) => void;
+}
+
 export interface QueryRunResult {
   /** Claude's final message, expected to be the structured JSON envelope
    *  described in the prompt -- parseAnswer.ts is responsible for actually
@@ -50,6 +60,7 @@ export interface QueryRunResult {
    *  silently dropped and surfaces to the user as a bare "exited with code
    *  1" with nothing else to go on. */
   resultErrorInfo: string | null;
+  timings: QueryTimings;
 }
 
 // Scales with maxTurns -- a larger vault needing more search turns also
@@ -196,12 +207,18 @@ function describeAssistantEvent(event: Record<string, unknown>, turn: number, ma
  * it can be unit-tested directly against a captured stream-json log instead
  * of only ever being exercised end-to-end through a live `claude` process.
  */
-export function parseTranscript(lines: string[], vaultBasePath: string, cwd: string, maxTurns: number): QueryRunResult {
+export function parseTranscript(
+  lines: string[],
+  vaultBasePath: string,
+  cwd: string,
+  maxTurns: number
+): Omit<QueryRunResult, "timings"> & { apiMs: number | null } {
   const pendingByToolUseId = new Map<string, PendingToolUse>();
   const toolCalls: ToolCallRecord[] = [];
   let rawAnswer = "";
   let sessionId: string | null = null;
   let resultErrorInfo: string | null = null;
+  let apiMs: number | null = null;
 
   for (const line of lines) {
     if (!line.trim()) continue;
@@ -255,6 +272,7 @@ export function parseTranscript(lines: string[], vaultBasePath: string, cwd: str
         });
       }
     } else if (event.type === "result") {
+      if (typeof event.duration_api_ms === "number") apiMs = event.duration_api_ms;
       if (typeof event.result === "string" && !event.is_error) {
         rawAnswer = event.result;
       } else if (event.subtype === "error_max_turns") {
@@ -275,7 +293,7 @@ export function parseTranscript(lines: string[], vaultBasePath: string, cwd: str
     }
   }
 
-  return { rawAnswer, toolCalls, sessionId, resultErrorInfo };
+  return { rawAnswer, toolCalls, sessionId, resultErrorInfo, apiMs };
 }
 
 /**
@@ -295,9 +313,10 @@ export async function runVaultQuery(
   maxTurns: number,
   scopePath: string | null,
   resumeSessionId?: string | null,
-  onProgress?: (progress: QueryProgress) => void,
+  callbacks?: QueryCallbacks,
   authToken?: string
 ): Promise<QueryRunResult> {
+  const startedAt = Date.now();
   // Real execution-level scoping, not just a prompt request: Glob/Grep both
   // default to searching their own cwd when Claude doesn't pass an explicit
   // path, so spawning inside the scoped folder means an unscoped Glob/Grep
@@ -315,6 +334,7 @@ export async function runVaultQuery(
   // can silently hang trying to reach the API directly instead of failing
   // fast, which is indistinguishable from a slow query until the timeout.
   const env = await buildSpawnEnv(authToken);
+  const prepMs = Date.now() - startedAt;
 
   return new Promise((resolve, reject) => {
     const args = [
@@ -333,6 +353,9 @@ export async function runVaultQuery(
       "--output-format",
       "stream-json",
       "--verbose",
+      // Token-by-token stream_event lines, so the answer can be shown while
+      // it's being written rather than only once the whole run is done.
+      "--include-partial-messages",
       "--max-turns",
       String(maxTurns),
       ...NON_INTERACTIVE_ARGS,
@@ -364,16 +387,34 @@ export async function runVaultQuery(
     }, TIMEOUT_MS);
 
     let turn = 0;
+    let readyAt: number | null = null;
+    let model: string | null = null;
+    const textTracker = new StreamTextTracker();
     const rl = readline.createInterface({ input: child.stdout });
     rl.on("line", (line) => {
-      rawLines.push(line);
-      if (!onProgress || !line.trim()) return;
+      if (!line.trim()) return;
       let event: Record<string, unknown>;
       try {
         event = JSON.parse(line);
       } catch {
+        rawLines.push(line);
         return; // stray non-JSON output; parseTranscript already tolerates this too
       }
+      const now = Date.now();
+      // Partial-message deltas only drive the live answer; parseTranscript
+      // works from the complete assistant/user events, so these aren't kept.
+      if (event.type === "stream_event") {
+        const text = textTracker.handle(event.event, now);
+        if (text !== null) callbacks?.onAnswerText?.(text);
+        return;
+      }
+      rawLines.push(line);
+      if (event.type === "system" && event.subtype === "init" && readyAt === null) {
+        readyAt = now;
+        if (typeof event.model === "string") model = event.model;
+      }
+      const onProgress = callbacks?.onProgress;
+      if (!onProgress) return;
       // Every assistant event is a new turn against claude's own --max-turns
       // cap, whether or not it contains a tool call (a turn can be pure
       // reasoning/the final answer), so the counter increments regardless.
@@ -405,7 +446,19 @@ export async function runVaultQuery(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      const result = parseTranscript(rawLines, vaultBasePath, queryCwd, maxTurns);
+      const { apiMs, ...result } = parseTranscript(rawLines, vaultBasePath, queryCwd, maxTurns);
+      const sinceStart = (at: number | null) => (at === null ? null : at - startedAt);
+      const timings: QueryTimings = {
+        totalMs: Date.now() - startedAt,
+        prepMs,
+        readyMs: sinceStart(readyAt),
+        answerStartMs: sinceStart(textTracker.answerStartedAt()),
+        citationsStartMs: sinceStart(textTracker.citationsStartedAt()),
+        searchTurns: textTracker.searchTurns(),
+        apiMs,
+        model,
+      };
+      console.log("[Cited] query timings", timings);
       if (code !== 0 && !result.rawAnswer) {
         // Prefer the JSON stream's own error info (claude often reports
         // failures there, not stderr) over stderr, over a bare exit code.
@@ -414,7 +467,7 @@ export async function runVaultQuery(
         reject(new Error(`Cited: claude exited with code ${code}${detail ? `: ${detail}` : ""}${hint}`));
         return;
       }
-      resolve(result);
+      resolve({ ...result, timings });
     });
   });
 }

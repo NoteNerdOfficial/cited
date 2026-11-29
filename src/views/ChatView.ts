@@ -1,5 +1,7 @@
-import { ItemView, MarkdownRenderer, Notice, WorkspaceLeaf } from "obsidian";
-import { CitedAnswer } from "../model";
+import { Component, ItemView, MarkdownRenderer, Notice, WorkspaceLeaf } from "obsidian";
+import { CitedAnswer, QueryTimings } from "../model";
+import { LivePhase, visibleAnswerText } from "../claude/streamText";
+import type { PendingTurn } from "../state/ConversationStore";
 import { insertDomMarkers } from "../citations/markers";
 import { exportAnswerToNote } from "../export/exportToNote";
 import { ConversationHistoryModal } from "../modals/ConversationHistoryModal";
@@ -8,6 +10,33 @@ import { errorMessage } from "../util/errors";
 import type CitedPlugin from "../main";
 
 export const CHAT_VIEW_TYPE = "cited-chat";
+
+const LIVE_RENDER_MS = 80;
+
+function seconds(ms: number): string {
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+
+/** e.g. "First text 6.2s · total 18.4s — start-up 1.1s · searching 5.1s
+ *  (3 turns) · answer 4.0s · sources 8.1s · claude-opus-5-5". Phases whose
+ *  boundary event never arrived are left out rather than guessed. */
+export function formatTimings(t: QueryTimings): string {
+  const head = [t.answerStartMs !== null ? `First text ${seconds(t.answerStartMs)}` : null, `total ${seconds(t.totalMs)}`]
+    .filter(Boolean)
+    .join(" · ");
+  const phases: string[] = [];
+  if (t.readyMs !== null) phases.push(`start-up ${seconds(t.readyMs)}`);
+  if (t.readyMs !== null && t.answerStartMs !== null) {
+    const turns = t.searchTurns === 1 ? "1 turn" : `${t.searchTurns} turns`;
+    phases.push(`searching ${seconds(t.answerStartMs - t.readyMs)} (${turns})`);
+  }
+  if (t.answerStartMs !== null && t.citationsStartMs !== null) {
+    phases.push(`answer ${seconds(t.citationsStartMs - t.answerStartMs)}`);
+    phases.push(`sources ${seconds(t.totalMs - t.citationsStartMs)}`);
+  }
+  if (t.model) phases.push(t.model);
+  return phases.length ? `${head} — ${phases.join(" · ")}` : head;
+}
 
 export class ChatView extends ItemView {
   private inputEl: HTMLTextAreaElement | null = null;
@@ -21,6 +50,17 @@ export class ChatView extends ItemView {
   // the whole vault. Preserved across re-renders for the same reason as
   // draftText above.
   private draftScopePath = "";
+
+  // The answer being streamed in. The element outlives full re-renders (it's
+  // re-attached, not rebuilt) so a progress update mid-answer doesn't make
+  // the text flicker. Markdown is re-rendered at most every LIVE_RENDER_MS.
+  private historyEl: HTMLElement | null = null;
+  private liveAnswerEl: HTMLElement | null = null;
+  private liveComponent: Component | null = null;
+  private liveRenderedText = "";
+  private liveRenderSeq = 0;
+  private liveRenderTimer: number | null = null;
+  private livePhase: LivePhase = "searching";
 
   constructor(leaf: WorkspaceLeaf, private plugin: CitedPlugin) {
     super(leaf);
@@ -40,11 +80,14 @@ export class ChatView extends ItemView {
 
   async onOpen(): Promise<void> {
     this.plugin.conversationStore.on("change", this.render);
+    this.plugin.conversationStore.on("stream", this.onStream);
     this.render();
   }
 
   async onClose(): Promise<void> {
     this.plugin.conversationStore.off("change", this.render);
+    this.plugin.conversationStore.off("stream", this.onStream);
+    this.resetLiveAnswer();
   }
 
   private render = (): void => {
@@ -64,8 +107,11 @@ export class ChatView extends ItemView {
       .addEventListener("click", () => void this.plugin.conversationStore.startNewConversation());
 
     const history = container.createDiv({ cls: "cited-chat-history" });
+    this.historyEl = history;
     const conversation = this.plugin.conversationStore.getConversation();
     const loading = this.plugin.conversationStore.isLoading();
+    const pending = loading ? this.plugin.conversationStore.getPending() : null;
+    if (!pending) this.resetLiveAnswer();
 
     if (conversation.turns.length === 0 && !loading) {
       history.createDiv({ cls: "cited-status", text: "Ask a question about your vault to get started." });
@@ -77,6 +123,7 @@ export class ChatView extends ItemView {
 
     const error = this.plugin.conversationStore.getError();
     if (error) history.createDiv({ cls: "cited-status cited-status-error", text: `Error: ${error}` });
+    if (pending) this.renderPendingTurn(history, pending);
     if (loading) this.renderProgress(history);
 
     // Keep the latest turn in view after every re-render, not just after
@@ -95,6 +142,14 @@ export class ChatView extends ItemView {
   private renderProgress(container: HTMLElement): void {
     const progress = this.plugin.conversationStore.getProgress();
     const wrapper = container.createDiv({ cls: "cited-status cited-progress" });
+
+    if (this.livePhase !== "searching") {
+      wrapper.createDiv({
+        cls: "cited-progress-label",
+        text: this.livePhase === "writing" ? "Writing the answer…" : "Attaching sources…",
+      });
+      return;
+    }
 
     if (!progress) {
       wrapper.createDiv({ cls: "cited-progress-label", text: "Starting search…" });
@@ -122,6 +177,80 @@ export class ChatView extends ItemView {
     });
   }
 
+  /** The question being answered, shown as soon as it's asked, with the
+   *  answer filling in below it as Claude writes it. */
+  private renderPendingTurn(container: HTMLElement, pending: PendingTurn): void {
+    const turnEl = container.createDiv({ cls: "cited-turn is-pending" });
+    if (pending.scopePath) {
+      turnEl.createDiv({ cls: "cited-badge cited-badge-scope", text: `in ${pending.scopePath}` });
+    }
+    turnEl.createDiv({ cls: "cited-turn-question", text: pending.question });
+    if (!this.liveAnswerEl) this.liveAnswerEl = createDiv({ cls: "cited-turn-answer cited-turn-answer-live" });
+    turnEl.appendChild(this.liveAnswerEl);
+    this.scheduleLiveRender();
+  }
+
+  private onStream = (): void => {
+    const pending = this.plugin.conversationStore.getPending();
+    if (!pending) return;
+    const { phase } = visibleAnswerText(pending.answerText);
+    if (phase !== this.livePhase) {
+      // Rare (searching -> writing -> sources): worth a full re-render for
+      // the progress label; the live answer element is re-attached as is.
+      this.livePhase = phase;
+      this.render();
+      return;
+    }
+    this.scheduleLiveRender();
+  };
+
+  private scheduleLiveRender(): void {
+    if (this.liveRenderTimer !== null) return;
+    this.liveRenderTimer = window.setTimeout(() => {
+      this.liveRenderTimer = null;
+      void this.renderLiveAnswer();
+    }, LIVE_RENDER_MS);
+  }
+
+  private async renderLiveAnswer(): Promise<void> {
+    const el = this.liveAnswerEl;
+    const pending = this.plugin.conversationStore.getPending();
+    if (!el || !pending) return;
+    const { text } = visibleAnswerText(pending.answerText);
+    if (text === this.liveRenderedText) return;
+    this.liveRenderedText = text;
+
+    // Rendered off-screen, then swapped in, so a half-rendered state never
+    // shows; a newer render that finishes first wins.
+    const seq = ++this.liveRenderSeq;
+    const component = new Component();
+    this.addChild(component);
+    const staging = createDiv();
+    await MarkdownRenderer.render(this.app, text, staging, "", component);
+    if (seq !== this.liveRenderSeq || el !== this.liveAnswerEl) {
+      this.removeChild(component);
+      return;
+    }
+
+    const history = this.historyEl;
+    const nearBottom = history ? history.scrollHeight - history.scrollTop - history.clientHeight < 48 : false;
+    el.replaceChildren(...Array.from(staging.childNodes));
+    if (this.liveComponent) this.removeChild(this.liveComponent);
+    this.liveComponent = component;
+    if (history && nearBottom) history.scrollTop = history.scrollHeight;
+  }
+
+  private resetLiveAnswer(): void {
+    if (this.liveRenderTimer !== null) window.clearTimeout(this.liveRenderTimer);
+    this.liveRenderTimer = null;
+    if (this.liveComponent) this.removeChild(this.liveComponent);
+    this.liveComponent = null;
+    this.liveAnswerEl = null;
+    this.liveRenderedText = "";
+    this.liveRenderSeq++;
+    this.livePhase = "searching";
+  }
+
   private renderTurn(container: HTMLElement, turn: CitedAnswer): void {
     const turnEl = container.createDiv({ cls: "cited-turn" });
     if (turn.scopePath) {
@@ -133,6 +262,10 @@ export class ChatView extends ItemView {
     void MarkdownRenderer.render(this.app, turn.answer, answerEl, "", this).then(() => {
       insertDomMarkers(answerEl, turn.claims, (claimId) => this.plugin.conversationStore.focusClaim(claimId));
     });
+
+    if (this.plugin.settings.showTimings && turn.timings) {
+      turnEl.createDiv({ cls: "cited-turn-timings", text: formatTimings(turn.timings) });
+    }
 
     if (turn.claims.length > 0) {
       const actions = turnEl.createDiv({ cls: "cited-turn-actions" });

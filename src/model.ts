@@ -37,6 +37,27 @@ export interface Claim {
   citations: Citation[];
 }
 
+/** Where one question's time went, all in ms from when the query started
+ *  (before the login-shell env lookup and the spawn). Null where the
+ *  matching event never arrived. */
+export interface QueryTimings {
+  totalMs: number;
+  /** Login-shell env lookup before spawning (cached after the first call). */
+  prepMs: number;
+  /** Until claude's `system` init event: process start, settings, hooks. */
+  readyMs: number | null;
+  /** Until the first text of the final answer -- the wait before anything
+   *  of the answer appears. */
+  answerStartMs: number | null;
+  /** Until the citations block began, i.e. the answer prose was done. */
+  citationsStartMs: number | null;
+  /** Assistant turns that called a tool. */
+  searchTurns: number;
+  /** claude's own `duration_api_ms`: time spent waiting on the model. */
+  apiMs: number | null;
+  model: string | null;
+}
+
 export interface CitedAnswer {
   turnId: string;
   question: string;
@@ -48,6 +69,8 @@ export interface CitedAnswer {
    *  the turn itself (not just used transiently at query time) so history
    *  shows what a past answer was actually scoped to. */
   scopePath: string | null;
+  /** Absent on turns saved before timings existed. */
+  timings?: QueryTimings;
 }
 
 export interface Conversation {

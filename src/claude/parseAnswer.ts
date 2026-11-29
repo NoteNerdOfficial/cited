@@ -1,5 +1,6 @@
 import { Citation, CitationType, CitedAnswer, Claim } from "../model";
 import { ToolCallRecord } from "./queryVault";
+import { CITATIONS_DELIMITER } from "./streamText";
 
 export function buildVaultQuestionPrompt(question: string, scopePath: string | null): string {
   // Real scoping is enforced by spawning claude with its cwd set to
@@ -16,12 +17,17 @@ export function buildVaultQuestionPrompt(question: string, scopePath: string | n
 
 Question: ${question}
 
-Once you're confident in your answer, respond with ONLY a raw JSON object, no markdown fences, no explanation outside the JSON, in exactly this shape:
+Don't narrate your search -- no "Let me look..." text between tool calls. Only write text once you're giving the final answer.
+
+Once you're confident, reply in exactly two parts, in this order:
+
+1. The answer itself, for the user, as plain text or simple markdown. Start with the answer directly, no preamble -- it's shown to the user while you write it.
+
+2. Then a line containing exactly ${CITATIONS_DELIMITER} and, after it, ONLY a raw JSON object (no markdown fences, nothing after it) in exactly this shape:
 {
-  "answer": "<your answer, plain text or simple markdown>",
   "claims": [
     {
-      "text": "<a specific claim or sentence, copied verbatim/word-for-word from your answer above -- must be an exact substring of \"answer\", not a paraphrase of it>",
+      "text": "<a specific claim or sentence, copied verbatim/word-for-word from your answer above -- must be an exact substring of the answer, not a paraphrase of it>",
       "citations": [
         { "file": "<vault-relative path you actually opened with Read or matched with Grep>", "excerpt": "<the specific text from that file supporting this claim>", "type": "quote" or "inferred" }
       ]
@@ -29,9 +35,9 @@ Once you're confident in your answer, respond with ONLY a raw JSON object, no ma
   ]
 }
 
-"quote" means the excerpt is copied verbatim from the file. "inferred" means you synthesized or paraphrased across the passage rather than quoting it -- the excerpt should still be the specific passage you drew on, just not necessarily an exact substring. Each claim's own "text" field must always be an exact substring of "answer" though, regardless of the citation type -- this is what lets the app link a claim back to the right spot in your answer, so never summarize or reword it there.
+"quote" means the excerpt is copied verbatim from the file. "inferred" means you synthesized or paraphrased across the passage rather than quoting it -- the excerpt should still be the specific passage you drew on, just not necessarily an exact substring. Each claim's own "text" field must always be an exact substring of the answer though, regardless of the citation type -- this is what lets the app link a claim back to the right spot in your answer, so never summarize or reword it there.
 
-Every "file" must be a file you actually opened with Read or matched with Grep during this turn -- never cite a file you didn't look at. If part of your answer isn't backed by a specific vault file, just omit citations for that claim (or omit the claim from the list entirely) rather than inventing one. If nothing in the vault is relevant, return an empty claims array.`;
+Every "file" must be a file you actually opened with Read or matched with Grep during this turn -- never cite a file you didn't look at. If part of your answer isn't backed by a specific vault file, just omit citations for that claim (or omit the claim from the list entirely) rather than inventing one. If nothing in the vault is relevant, say so in the answer and return an empty claims array.`;
 }
 
 interface RawCitation {
@@ -72,6 +78,21 @@ function parseJsonLoose(text: string): unknown | null {
   return null;
 }
 
+/** The answer-first reply format (prose, delimiter line, citations JSON),
+ *  falling back to the older single-JSON-object format for a model that
+ *  ignored the instruction. Null when neither yields an answer string. */
+function splitAnswer(rawAnswer: string): { answer: string; claims: unknown } | null {
+  const delimiterIndex = rawAnswer.indexOf(CITATIONS_DELIMITER);
+  if (delimiterIndex !== -1) {
+    const answer = rawAnswer.slice(0, delimiterIndex).trim();
+    const citations = parseJsonLoose(rawAnswer.slice(delimiterIndex + CITATIONS_DELIMITER.length).trim()) as RawAnswer | null;
+    return { answer: answer || "(no response)", claims: citations?.claims };
+  }
+  const legacy = parseJsonLoose(rawAnswer) as RawAnswer | null;
+  if (legacy && typeof legacy.answer === "string") return { answer: legacy.answer, claims: legacy.claims };
+  return null;
+}
+
 /** True if `file` (a vault-relative path) is inside `scopePath` (also
  *  vault-relative) or is `scopePath` itself. Segment-aware -- "Projects"
  *  must not match "Projects2/note.md". */
@@ -104,9 +125,9 @@ export function parseVaultAnswer(
   toolCalls: ToolCallRecord[],
   scopePath: string | null
 ): CitedAnswer {
-  const parsed = parseJsonLoose(rawAnswer) as RawAnswer | null;
+  const parsed = splitAnswer(rawAnswer);
 
-  if (!parsed || typeof parsed.answer !== "string") {
+  if (!parsed) {
     return {
       turnId,
       question,

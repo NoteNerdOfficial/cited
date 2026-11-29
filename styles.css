@@ -229,6 +229,20 @@
   margin-bottom: 0;
 }
 
+/* No bottom rule while an answer is still coming in: the progress line
+   directly below belongs to this turn. */
+.cited-turn.is-pending {
+  border-bottom: none;
+  padding-bottom: 2px;
+}
+
+.cited-turn-timings {
+  margin-top: 6px;
+  color: #7a7a80;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
 .cited-turn-actions {
   display: flex;
   justify-content: flex-end;

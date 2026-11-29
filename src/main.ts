@@ -1,7 +1,7 @@
 import { FileSystemAdapter, Plugin, TFile, WorkspaceLeaf } from "obsidian";
 import * as path from "path";
 import { resolveClaudeBin } from "./claude/claudeBin";
-import { QueryProgress, runVaultQuery } from "./claude/queryVault";
+import { QueryCallbacks, runVaultQuery } from "./claude/queryVault";
 import { buildVaultQuestionPrompt } from "./claude/parseAnswer";
 import { ConversationStore } from "./state/ConversationStore";
 import { CITED_VIEW_TYPE, CitedView } from "./views/CitedView";
@@ -19,7 +19,7 @@ export default class CitedPlugin extends Plugin {
 
     this.conversationStore = new ConversationStore(
       path.join(this.getPluginDir(), "conversations.json"),
-      (question, resumeSessionId, scopePath, onProgress) => this.runQuery(question, resumeSessionId, scopePath, onProgress),
+      (question, resumeSessionId, scopePath, callbacks) => this.runQuery(question, resumeSessionId, scopePath, callbacks),
       (vaultRelativePath) => this.statMtime(vaultRelativePath)
     );
     await this.conversationStore.load();
@@ -73,11 +73,11 @@ export default class CitedPlugin extends Plugin {
     question: string,
     resumeSessionId: string | null,
     scopePath: string | null,
-    onProgress?: (progress: QueryProgress) => void
+    callbacks: QueryCallbacks
   ) {
     const claudeBin = await this.getClaudeBin();
     const prompt = buildVaultQuestionPrompt(question, scopePath);
-    return runVaultQuery(claudeBin, this.getVaultBasePath(), prompt, this.settings.maxTurns, scopePath, resumeSessionId, onProgress, this.settings.claudeAuthToken || undefined);
+    return runVaultQuery(claudeBin, this.getVaultBasePath(), prompt, this.settings.maxTurns, scopePath, resumeSessionId, callbacks, this.settings.claudeAuthToken || undefined);
   }
 
   private statMtime(vaultRelativePath: string): number | null {
