@@ -14,12 +14,6 @@ export interface CitedSettings {
    *  first export if it doesn't exist yet. Empty string means the vault
    *  root. */
   citationsFolder: string;
-  /** Whether the chat panel auto-opens on Obsidian launch (onLayoutReady).
-   *  Independent of openSourcesOnLaunch -- the ribbon icon/command always
-   *  open both regardless of these. */
-  openChatOnLaunch: boolean;
-  /** Same as openChatOnLaunch, for the citations ("sources") panel. */
-  openSourcesOnLaunch: boolean;
   /** Optional long-lived token from `claude setup-token`, passed to the
    *  spawned claude as CLAUDE_CODE_OAUTH_TOKEN. Empty means use the normal
    *  Keychain-based Claude Code login. */
@@ -62,8 +56,6 @@ export const EFFORT_OPTIONS: Record<string, string> = {
 export const DEFAULT_SETTINGS: CitedSettings = {
   maxTurns: 20,
   citationsFolder: "Citations",
-  openChatOnLaunch: true,
-  openSourcesOnLaunch: true,
   claudeAuthToken: "",
   showTimings: false,
   model: "sonnet",
@@ -156,7 +148,7 @@ export class CitedSettingTab extends PluginSettingTab {
     new Setting(containerEl)
       .setName("Keep Claude ready")
       .setDesc(
-        "Keep Claude running in the background between questions, and start it as soon as the chat panel opens, so answers skip its start-up (a few seconds). It shuts down after 5 minutes without a question. Turn off if you'd rather nothing runs between questions."
+        "Keep Claude running in the background between questions, and start it as soon as you click into the question box, so answers skip its start-up (a few seconds). It shuts down after 5 minutes without a question. Turn off if you'd rather nothing runs between questions."
       )
       .addToggle((toggle) =>
         toggle.setValue(this.plugin.settings.keepClaudeReady).onChange(async (value) => {
@@ -174,28 +166,6 @@ export class CitedSettingTab extends PluginSettingTab {
           this.plugin.settings.showTimings = value;
           await this.plugin.saveSettings();
           this.plugin.conversationStore.refresh();
-        })
-      );
-
-    new Setting(containerEl).setName("Open on launch").setHeading();
-
-    new Setting(containerEl)
-      .setName("Open chat panel on launch")
-      .setDesc("Automatically open the Cited chat panel when Obsidian starts.")
-      .addToggle((toggle) =>
-        toggle.setValue(this.plugin.settings.openChatOnLaunch).onChange(async (value) => {
-          this.plugin.settings.openChatOnLaunch = value;
-          await this.plugin.saveSettings();
-        })
-      );
-
-    new Setting(containerEl)
-      .setName("Open sources panel on launch")
-      .setDesc("Automatically open the Cited sources (citations) panel when Obsidian starts.")
-      .addToggle((toggle) =>
-        toggle.setValue(this.plugin.settings.openSourcesOnLaunch).onChange(async (value) => {
-          this.plugin.settings.openSourcesOnLaunch = value;
-          await this.plugin.saveSettings();
         })
       );
 

@@ -26,7 +26,7 @@ This makes Cited a natural fit for **researchers** and anyone working out of a *
 - **Optional Claude Code auth token** — if questions hang or fail with a login error (some machines can't read Claude Code's normal Keychain login from a process Obsidian starts), run `claude setup-token` in a terminal and paste the token into Settings → Connection. A **Test** button checks the connection in place.
 - **Likely notes pre-loaded** — before Claude starts, Cited ranks your notes against the question (names, headings, tags and text, from Obsidian's own index) and hands the best few to Claude, whole or as their most relevant passages. Claude can often answer straight away without a single search, and still searches when they don't cover the question. Citations from them are checked against exactly the text Claude was given. On by default (Settings → Pre-load likely notes).
 - **Model and thinking effort** — choose Haiku, Sonnet (default) or Opus in Settings or straight from the chat panel, and how long the model thinks before answering (Settings → Thinking effort).
-- **Claude kept ready** — Claude is started in the background when the chat panel opens and kept running between questions, so a question skips its few seconds of start-up and a follow-up continues the same session in memory. Shut down after 5 idle minutes; can be turned off (Settings → Keep Claude ready).
+- **Claude kept ready** — Claude is started in the background as soon as you click into the question box (so it starts while you type) and kept running between questions, so a question skips its few seconds of start-up and a follow-up continues the same session in memory. Shut down after 5 idle minutes; can be turned off (Settings → Keep Claude ready).
 - **Answers stream in** — your question shows up straight away, and the answer fills in below it as Claude writes it; the claim markers and sources attach once the citations block at the end arrives.
 - **Response timing** — turn on Settings → Show response timing to see under each answer where the time went (start-up, searching and number of turns, writing, sources, model). Every query's timings are also logged to the developer console.
 - **Live search progress** — while a question is running, a progress bar and status line ("Turn 3 of 8 — Reading note.md") update in real time as the `stream-json` transcript streams in, instead of a static "searching…" message with no sense of how long it'll take or whether it's stuck.
@@ -37,7 +37,7 @@ This makes Cited a natural fit for **researchers** and anyone working out of a *
 | --- | --- |
 | Ask about your vault | — |
 
-The ribbon icon ("Open Cited") does the same thing. Both panels can also be configured to auto-open on launch (Settings → Open on launch), independently of each other.
+The ribbon icon ("Open Cited") does the same thing: it opens whichever panels are closed, brings both forward and puts the cursor in the question box. Cited never opens by itself when Obsidian starts; panels you leave open are restored by Obsidian as usual.
 
 ## How it works
 
@@ -50,7 +50,7 @@ That transcript is parsed into a list of exactly which files were opened via `Re
 
 This guards *citations*, not the answer's prose as a whole — a sentence with no claim/citation attached at all can still appear in the answer text; it just won't be backed by anything in the sources panel, which is itself the signal that it's ungrounded.
 
-Cited keeps one such process ready (`src/claude/claudeProcess.ts`): it's started when the chat panel opens and after each answer, so its start-up is already done when you ask, and a follow-up goes to the same process, which still holds the conversation. A question for a different folder, model or conversation gets a fresh process, started with `--resume <session_id>` (captured from the `system` init event) when it continues an earlier conversation. An idle process shuts down after 5 minutes; with Settings → Keep Claude ready off, each question starts its own process instead.
+Cited keeps one such process ready (`src/claude/claudeProcess.ts`): it's started when the question box is focused and after each answer, so its start-up is already done when you ask, and a follow-up goes to the same process, which still holds the conversation. A question for a different folder, model or conversation gets a fresh process, started with `--resume <session_id>` (captured from the `system` init event) when it continues an earlier conversation. An idle process shuts down after 5 minutes; with Settings → Keep Claude ready off, each question starts its own process instead.
 
 Nothing under `.obsidian` (settings and plugin data, including Cited's own history) is ever a source: Claude is told to stay out of it, and any citation from there is dropped.
 

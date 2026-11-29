@@ -15,6 +15,9 @@ import { CitedSettings, CitedSettingTab, DEFAULT_SETTINGS } from "./settings";
 const LARGE_VAULT_NOTES = 3000;
 const LARGE_VAULT_READ_LIMIT = 300;
 
+/** The former "Open on launch" toggles: Cited no longer opens by itself. */
+const REMOVED_SETTINGS = ["openChatOnLaunch", "openSourcesOnLaunch"];
+
 export default class CitedPlugin extends Plugin {
   conversationStore!: ConversationStore;
   settings: CitedSettings = DEFAULT_SETTINGS;
@@ -51,13 +54,10 @@ export default class CitedPlugin extends Plugin {
       callback: () => void this.revealViews(),
     });
 
-    // "Open on launch" means when Obsidian launches. If the layout is already
-    // ready, Cited is being enabled, updated or reloaded mid-session: its
-    // existing panels come back by themselves, but not yet at this point, so
-    // revealViews would find none and open a second set beside them.
-    if (!this.app.workspace.layoutReady) {
-      this.app.workspace.onLayoutReady(() => void this.revealViews({ onlyIfEnabled: true }));
-    }
+    // Deliberately nothing opened at start-up: Cited opens from the ribbon
+    // icon or the command. Panels the user left open are restored by
+    // Obsidian itself, and nothing (no claude process either) starts until
+    // Cited is actually opened.
   }
 
   onunload(): void {
@@ -67,8 +67,8 @@ export default class CitedPlugin extends Plugin {
   /** Starts claude ahead of the next question in the current conversation,
    *  scoped to `scopePath`, so it's ready when the question is asked. A
    *  no-op when one that matches is already running, or when the setting
-   *  is off. Called by the chat panel when it opens, after each answer, and
-   *  when the scope or model changes. */
+   *  is off. Called by the chat panel when its question box is focused,
+   *  after each answer, and when the scope or model changes. */
   async prewarm(scopePath: string | null): Promise<void> {
     if (!this.settings.keepClaudeReady || this.conversationStore.isLoading()) return;
     try {
@@ -100,7 +100,10 @@ export default class CitedPlugin extends Plugin {
   }
 
   async loadSettings(): Promise<void> {
-    this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+    const saved = (await this.loadData()) as Record<string, unknown> | null;
+    // Settings that no longer exist, so they aren't written back forever.
+    for (const key of REMOVED_SETTINGS) delete saved?.[key];
+    this.settings = Object.assign({}, DEFAULT_SETTINGS, saved);
   }
 
   async saveSettings(): Promise<void> {
@@ -219,34 +222,32 @@ export default class CitedPlugin extends Plugin {
    *  top, ChatView stacked directly below it via createLeafBySplit(...,
    *  "horizontal", false) off the sources leaf. Order matters -- the
    *  sources leaf has to exist first so the chat leaf has something to
-   *  split off of. If sources is skipped (settings-disabled or already
-   *  closed with no leaf to split from), chat falls back to its own fresh
-   *  right-sidebar tab so it's never lost.
+   *  split off of. Either panel that's already open is reused, not
+   *  duplicated.
    *
-   *  `onlyIfEnabled` gates each panel on its own "open on launch" setting
-   *  -- used for the automatic onLayoutReady call so a user who only wants
-   *  one panel auto-opened doesn't get both. The ribbon icon and command
-   *  call this with no options, so manually asking Cited a question always
-   *  reveals both regardless of the launch settings. */
-  private async revealViews(options?: { onlyIfEnabled?: boolean }): Promise<void> {
+   *  Backs both the ribbon icon and the "Ask about your vault" command:
+   *  opens whatever is closed, brings both forward, and puts the cursor in
+   *  the question box so the user can start typing straight away. */
+  private async revealViews(): Promise<void> {
     const { workspace } = this.app;
-    const onlyIfEnabled = options?.onlyIfEnabled ?? false;
 
     let citedLeaf: WorkspaceLeaf | null = workspace.getLeavesOfType(CITED_VIEW_TYPE)[0] ?? null;
-    if (!citedLeaf && (!onlyIfEnabled || this.settings.openSourcesOnLaunch)) {
+    if (!citedLeaf) {
       citedLeaf = workspace.getRightLeaf(false) ?? workspace.getLeaf("tab");
       await citedLeaf.setViewState({ type: CITED_VIEW_TYPE, active: false });
     }
 
     let chatLeaf: WorkspaceLeaf | null = workspace.getLeavesOfType(CHAT_VIEW_TYPE)[0] ?? null;
-    if (!chatLeaf && (!onlyIfEnabled || this.settings.openChatOnLaunch)) {
+    if (!chatLeaf) {
       chatLeaf = citedLeaf
         ? workspace.createLeafBySplit(citedLeaf, "horizontal", false)
         : workspace.getRightLeaf(false) ?? workspace.getLeaf("tab");
       await chatLeaf.setViewState({ type: CHAT_VIEW_TYPE, active: true });
     }
 
-    if (citedLeaf) workspace.revealLeaf(citedLeaf);
-    if (chatLeaf) workspace.revealLeaf(chatLeaf);
+    await workspace.revealLeaf(citedLeaf);
+    await workspace.revealLeaf(chatLeaf);
+    workspace.setActiveLeaf(chatLeaf, { focus: true });
+    if (chatLeaf.view instanceof ChatView) chatLeaf.view.focusInput();
   }
 }

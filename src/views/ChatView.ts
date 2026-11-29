@@ -70,6 +70,8 @@ export class ChatView extends ItemView {
   private liveRenderTimer: number | null = null;
   private livePhase: LivePhase = "searching";
   private prewarmTimer: number | null = null;
+  // To spot a question finishing (loading -> not loading) across renders.
+  private wasLoading = false;
 
   constructor(leaf: WorkspaceLeaf, private plugin: CitedPlugin) {
     super(leaf);
@@ -98,6 +100,11 @@ export class ChatView extends ItemView {
     this.plugin.conversationStore.off("stream", this.onStream);
     this.resetLiveAnswer();
     if (this.prewarmTimer !== null) window.clearTimeout(this.prewarmTimer);
+  }
+
+  /** Puts the cursor in the question box (ribbon icon / command). */
+  focusInput(): void {
+    this.inputEl?.focus();
   }
 
   private render = (): void => {
@@ -142,9 +149,11 @@ export class ChatView extends ItemView {
     history.scrollTop = history.scrollHeight;
 
     this.renderInputRow(container, loading);
-    // Opening the panel, finishing an answer and switching conversation all
-    // land here: get claude ready for whatever's asked next.
-    if (!loading) this.schedulePrewarm(PREWARM_AFTER_RENDER_MS);
+    // An answer just finished: a follow-up is likely, so keep claude ready.
+    // Merely opening the panel (or Obsidian restoring it at launch) doesn't
+    // start anything -- that waits until the question box is focused.
+    if (this.wasLoading && !loading) this.schedulePrewarm(PREWARM_AFTER_RENDER_MS);
+    this.wasLoading = loading;
   };
 
   /** Asks the plugin to start claude ahead of the next question, for the
@@ -348,6 +357,9 @@ export class ChatView extends ItemView {
     input.addEventListener("input", () => {
       this.draftText = input.value;
     });
+    // Reaching for the question box is the signal to get claude ready: it
+    // starts while the question is being typed.
+    input.addEventListener("focus", () => this.schedulePrewarm(0));
     input.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();

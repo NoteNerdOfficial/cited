@@ -1700,8 +1700,6 @@ var EFFORT_OPTIONS = {
 var DEFAULT_SETTINGS = {
   maxTurns: 20,
   citationsFolder: "Citations",
-  openChatOnLaunch: true,
-  openSourcesOnLaunch: true,
   claudeAuthToken: "",
   showTimings: false,
   model: "sonnet",
@@ -1757,7 +1755,7 @@ var CitedSettingTab = class extends import_obsidian6.PluginSettingTab {
       })
     );
     new import_obsidian6.Setting(containerEl).setName("Keep Claude ready").setDesc(
-      "Keep Claude running in the background between questions, and start it as soon as the chat panel opens, so answers skip its start-up (a few seconds). It shuts down after 5 minutes without a question. Turn off if you'd rather nothing runs between questions."
+      "Keep Claude running in the background between questions, and start it as soon as you click into the question box, so answers skip its start-up (a few seconds). It shuts down after 5 minutes without a question. Turn off if you'd rather nothing runs between questions."
     ).addToggle(
       (toggle) => toggle.setValue(this.plugin.settings.keepClaudeReady).onChange(async (value) => {
         this.plugin.settings.keepClaudeReady = value;
@@ -1771,19 +1769,6 @@ var CitedSettingTab = class extends import_obsidian6.PluginSettingTab {
         this.plugin.settings.showTimings = value;
         await this.plugin.saveSettings();
         this.plugin.conversationStore.refresh();
-      })
-    );
-    new import_obsidian6.Setting(containerEl).setName("Open on launch").setHeading();
-    new import_obsidian6.Setting(containerEl).setName("Open chat panel on launch").setDesc("Automatically open the Cited chat panel when Obsidian starts.").addToggle(
-      (toggle) => toggle.setValue(this.plugin.settings.openChatOnLaunch).onChange(async (value) => {
-        this.plugin.settings.openChatOnLaunch = value;
-        await this.plugin.saveSettings();
-      })
-    );
-    new import_obsidian6.Setting(containerEl).setName("Open sources panel on launch").setDesc("Automatically open the Cited sources (citations) panel when Obsidian starts.").addToggle(
-      (toggle) => toggle.setValue(this.plugin.settings.openSourcesOnLaunch).onChange(async (value) => {
-        this.plugin.settings.openSourcesOnLaunch = value;
-        await this.plugin.saveSettings();
       })
     );
     new import_obsidian6.Setting(containerEl).setName("Connection").setHeading();
@@ -1899,6 +1884,8 @@ var ChatView = class extends import_obsidian7.ItemView {
     this.liveRenderTimer = null;
     this.livePhase = "searching";
     this.prewarmTimer = null;
+    // To spot a question finishing (loading -> not loading) across renders.
+    this.wasLoading = false;
     this.render = () => {
       const container = this.contentEl;
       container.empty();
@@ -1930,8 +1917,9 @@ var ChatView = class extends import_obsidian7.ItemView {
         this.renderProgress(history);
       history.scrollTop = history.scrollHeight;
       this.renderInputRow(container, loading);
-      if (!loading)
+      if (this.wasLoading && !loading)
         this.schedulePrewarm(PREWARM_AFTER_RENDER_MS);
+      this.wasLoading = loading;
     };
     this.onStream = () => {
       const pending = this.plugin.conversationStore.getPending();
@@ -1966,6 +1954,11 @@ var ChatView = class extends import_obsidian7.ItemView {
     this.resetLiveAnswer();
     if (this.prewarmTimer !== null)
       window.clearTimeout(this.prewarmTimer);
+  }
+  /** Puts the cursor in the question box (ribbon icon / command). */
+  focusInput() {
+    var _a;
+    (_a = this.inputEl) == null ? void 0 : _a.focus();
   }
   /** Asks the plugin to start claude ahead of the next question, for the
    *  scope currently typed. Debounced: typing a folder name shouldn't start
@@ -2131,6 +2124,7 @@ var ChatView = class extends import_obsidian7.ItemView {
     input.addEventListener("input", () => {
       this.draftText = input.value;
     });
+    input.addEventListener("focus", () => this.schedulePrewarm(0));
     input.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
@@ -2169,6 +2163,7 @@ var ChatView = class extends import_obsidian7.ItemView {
 // src/main.ts
 var LARGE_VAULT_NOTES = 3e3;
 var LARGE_VAULT_READ_LIMIT = 300;
+var REMOVED_SETTINGS = ["openChatOnLaunch", "openSourcesOnLaunch"];
 var CitedPlugin = class extends import_obsidian8.Plugin {
   constructor() {
     super(...arguments);
@@ -2201,9 +2196,6 @@ var CitedPlugin = class extends import_obsidian8.Plugin {
       name: "Ask about your vault",
       callback: () => void this.revealViews()
     });
-    if (!this.app.workspace.layoutReady) {
-      this.app.workspace.onLayoutReady(() => void this.revealViews({ onlyIfEnabled: true }));
-    }
   }
   onunload() {
     this.claudePool.dispose();
@@ -2211,8 +2203,8 @@ var CitedPlugin = class extends import_obsidian8.Plugin {
   /** Starts claude ahead of the next question in the current conversation,
    *  scoped to `scopePath`, so it's ready when the question is asked. A
    *  no-op when one that matches is already running, or when the setting
-   *  is off. Called by the chat panel when it opens, after each answer, and
-   *  when the scope or model changes. */
+   *  is off. Called by the chat panel when its question box is focused,
+   *  after each answer, and when the scope or model changes. */
   async prewarm(scopePath) {
     if (!this.settings.keepClaudeReady || this.conversationStore.isLoading())
       return;
@@ -2240,7 +2232,10 @@ var CitedPlugin = class extends import_obsidian8.Plugin {
     };
   }
   async loadSettings() {
-    this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+    const saved = await this.loadData();
+    for (const key of REMOVED_SETTINGS)
+      saved == null ? true : delete saved[key];
+    this.settings = Object.assign({}, DEFAULT_SETTINGS, saved);
   }
   async saveSettings() {
     await this.saveData(this.settings);
@@ -2329,32 +2324,29 @@ var CitedPlugin = class extends import_obsidian8.Plugin {
    *  top, ChatView stacked directly below it via createLeafBySplit(...,
    *  "horizontal", false) off the sources leaf. Order matters -- the
    *  sources leaf has to exist first so the chat leaf has something to
-   *  split off of. If sources is skipped (settings-disabled or already
-   *  closed with no leaf to split from), chat falls back to its own fresh
-   *  right-sidebar tab so it's never lost.
+   *  split off of. Either panel that's already open is reused, not
+   *  duplicated.
    *
-   *  `onlyIfEnabled` gates each panel on its own "open on launch" setting
-   *  -- used for the automatic onLayoutReady call so a user who only wants
-   *  one panel auto-opened doesn't get both. The ribbon icon and command
-   *  call this with no options, so manually asking Cited a question always
-   *  reveals both regardless of the launch settings. */
-  async revealViews(options) {
-    var _a, _b, _c, _d, _e;
+   *  Backs both the ribbon icon and the "Ask about your vault" command:
+   *  opens whatever is closed, brings both forward, and puts the cursor in
+   *  the question box so the user can start typing straight away. */
+  async revealViews() {
+    var _a, _b, _c, _d;
     const { workspace } = this.app;
-    const onlyIfEnabled = (_a = options == null ? void 0 : options.onlyIfEnabled) != null ? _a : false;
-    let citedLeaf = (_b = workspace.getLeavesOfType(CITED_VIEW_TYPE)[0]) != null ? _b : null;
-    if (!citedLeaf && (!onlyIfEnabled || this.settings.openSourcesOnLaunch)) {
-      citedLeaf = (_c = workspace.getRightLeaf(false)) != null ? _c : workspace.getLeaf("tab");
+    let citedLeaf = (_a = workspace.getLeavesOfType(CITED_VIEW_TYPE)[0]) != null ? _a : null;
+    if (!citedLeaf) {
+      citedLeaf = (_b = workspace.getRightLeaf(false)) != null ? _b : workspace.getLeaf("tab");
       await citedLeaf.setViewState({ type: CITED_VIEW_TYPE, active: false });
     }
-    let chatLeaf = (_d = workspace.getLeavesOfType(CHAT_VIEW_TYPE)[0]) != null ? _d : null;
-    if (!chatLeaf && (!onlyIfEnabled || this.settings.openChatOnLaunch)) {
-      chatLeaf = citedLeaf ? workspace.createLeafBySplit(citedLeaf, "horizontal", false) : (_e = workspace.getRightLeaf(false)) != null ? _e : workspace.getLeaf("tab");
+    let chatLeaf = (_c = workspace.getLeavesOfType(CHAT_VIEW_TYPE)[0]) != null ? _c : null;
+    if (!chatLeaf) {
+      chatLeaf = citedLeaf ? workspace.createLeafBySplit(citedLeaf, "horizontal", false) : (_d = workspace.getRightLeaf(false)) != null ? _d : workspace.getLeaf("tab");
       await chatLeaf.setViewState({ type: CHAT_VIEW_TYPE, active: true });
     }
-    if (citedLeaf)
-      workspace.revealLeaf(citedLeaf);
-    if (chatLeaf)
-      workspace.revealLeaf(chatLeaf);
+    await workspace.revealLeaf(citedLeaf);
+    await workspace.revealLeaf(chatLeaf);
+    workspace.setActiveLeaf(chatLeaf, { focus: true });
+    if (chatLeaf.view instanceof ChatView)
+      chatLeaf.view.focusInput();
   }
 };
