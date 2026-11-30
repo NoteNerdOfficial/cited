@@ -1038,15 +1038,34 @@ Once you're confident, reply in exactly two parts, in this order:
     {
       "text": "<a specific claim or sentence, copied verbatim/word-for-word from your answer above -- must be an exact substring of the answer, not a paraphrase of it>",
       "citations": [
-        { "file": "<vault-relative path of a note loaded above, or one you opened with Read or matched with Grep>", "excerpt": "<the specific text from that file supporting this claim>", "type": "quote" or "inferred" }
+        { "file": "<vault-relative path of a note loaded above, or one you opened with Read or matched with Grep>", "excerpt": "<the specific text from that file supporting this claim, copied word for word>", "relation": "quoted" or "paraphrased" or "inferred" }
       ]
     }
   ]
 }
 
-Keep each excerpt to the shortest passage that supports the claim -- usually one sentence or line, never a whole paragraph -- and don't repeat the same excerpt across claims. "quote" means the excerpt is copied verbatim from the file. "inferred" means you synthesized or paraphrased across the passage rather than quoting it -- the excerpt should still be the specific passage you drew on, just not necessarily an exact substring. Each claim's own "text" field must always be an exact substring of the answer though, regardless of the citation type -- this is what lets the app link a claim back to the right spot in your answer, so never summarize or reword it there.
+Keep each excerpt to the shortest passage that supports the claim -- usually one sentence or line, never a whole paragraph -- and don't repeat the same excerpt across claims. Always copy the excerpt word for word from the file, whatever the relation: it's what the app finds and highlights in the note. "relation" says how the claim relates to that excerpt:
+- "quoted": the claim repeats the excerpt's own words.
+- "paraphrased": the claim says what the excerpt says, in other words, and adds nothing to it.
+- "inferred": the excerpt doesn't state the claim but supports it -- the claim is your conclusion from it, combines it with another passage, or reads something into it. Use this whenever the claim goes beyond what the excerpt says.
+Each claim's own "text" field must always be an exact substring of the answer though, whatever the relation -- this is what lets the app link a claim back to the right spot in your answer, so never summarize or reword it there.
 
 Every "file" must be one of the notes loaded above or a file you actually opened with Read or matched with Grep during this turn -- never cite a file you didn't look at. For a note loaded above, the excerpt must come from the text shown for it. If part of your answer isn't backed by a specific vault file, just omit citations for that claim (or omit the claim from the list entirely) rather than inventing one. If nothing in the vault is relevant, say so in the answer and return an empty claims array.`;
+}
+function requestedRelation(raw) {
+  if (raw.relation === "quoted" || raw.relation === "paraphrased" || raw.relation === "inferred")
+    return raw.relation;
+  if (raw.type === "quote")
+    return "quoted";
+  return "inferred";
+}
+function claimQuotes(claim, excerpt) {
+  const trim = (s) => s.trim().replace(/[\s.,;:!?…]+$/u, "");
+  const a = trim(claim);
+  const b = trim(excerpt);
+  if (!a || !b)
+    return false;
+  return looseIndexOf(a, b) !== null || looseIndexOf(b, a) !== null;
 }
 function parseJsonLoose(text) {
   try {
@@ -1146,7 +1165,8 @@ ${call.resultText}`;
       if (!excerpt)
         continue;
       const match = looseIndexOf(entry.text, excerpt);
-      const requestedType = rawCitation.type === "inferred" ? "inferred" : "quote";
+      const requested = requestedRelation(rawCitation);
+      const relation = match && requested !== "inferred" ? claimQuotes(rawClaim.text, excerpt) ? "quoted" : "paraphrased" : requested;
       let sourceText = "";
       let location = null;
       if (match) {
@@ -1158,12 +1178,13 @@ ${call.resultText}`;
       citations.push({
         id: `${turnId}-c${++citationCounter}`,
         file: canonicalPath(rawCitation.file),
-        type: match ? requestedType : "inferred",
+        type: match && relation === "quoted" ? "quote" : "inferred",
+        relation,
         excerpt,
         sourceText,
         location,
         verified: match !== null,
-        demoted: !match && requestedType === "quote",
+        demoted: !match && requested === "quoted",
         ...match && entry.pageStarts ? { page: pageAt(entry.pageStarts, match.from) } : {},
         // Stamped in by ConversationStore right after this CitedAnswer is
         // built, using the Obsidian vault API -- this module has no
@@ -1658,9 +1679,11 @@ function citationKind(citation) {
     return "quote not found";
   if (!citation.verified)
     return "unlocated";
+  if (citation.relation)
+    return citation.relation;
   return citation.type === "quote" ? "quoted" : "inferred";
 }
-var KIND_ORDER = ["quoted", "inferred", "unlocated", "quote not found"];
+var KIND_ORDER = ["quoted", "paraphrased", "inferred", "unlocated", "quote not found"];
 function weakestKind(citations) {
   let weakest = 0;
   for (const c of citations)
@@ -1669,7 +1692,9 @@ function weakestKind(citations) {
 }
 function claimStrength(citations) {
   const kind = weakestKind(citations);
-  return kind === "quoted" ? "strong" : kind === "inferred" ? "moderate" : "weak";
+  if (kind === "quoted" || kind === "paraphrased")
+    return "strong";
+  return kind === "inferred" ? "moderate" : "weak";
 }
 function citationKindLabel(citation) {
   return citationKind(citation);
@@ -1697,6 +1722,7 @@ function tallyCitations(turn) {
   const count = (kind) => citations.filter((c) => citationKind(c) === kind).length;
   return {
     quoted: count("quoted"),
+    paraphrased: count("paraphrased"),
     inferred: count("inferred"),
     unlocated: count("unlocated"),
     notFound: count("quote not found"),
@@ -1800,9 +1826,13 @@ function iconButton(container, icon, label, cls = "") {
 var STRENGTH_LABEL = { strong: "Strong", moderate: "Moderate", weak: "Weak" };
 var STRENGTHS = ["strong", "moderate", "weak"];
 var KIND_LABEL = {
-  quoted: { text: "quoted", help: "Found word for word in the note Claude read." },
-  inferred: { text: "paraphrased", help: "A paraphrase of a passage found in the note." },
-  unlocated: { text: "passage not found", help: "A paraphrase, but the passage it draws on couldn't be found in the note. Check it before relying on it." },
+  quoted: { text: "quoted", help: "The claim uses the words of the highlighted passage, found word for word in the note Claude read." },
+  paraphrased: { text: "paraphrased", help: "The claim says what the highlighted passage says, in other words." },
+  inferred: {
+    text: "inferred",
+    help: "The note doesn't say this outright: it's Claude's conclusion from the highlighted passage. Check that the step holds."
+  },
+  unlocated: { text: "passage not found", help: "The passage this draws on couldn't be found in the note. Check it before relying on it." },
   "quote not found": { text: "quote not found", help: "Claude called this a quote, but it isn't in what Claude read. Check it before relying on it." }
 };
 function plural(n, one) {
@@ -1816,10 +1846,13 @@ function renderSignal(container, strength) {
 function strengthReason(claim) {
   const kind = weakestKind(claim.citations);
   const notes = plural(new Set(claim.citations.map((c) => c.file)).size, "note");
+  const partly = claim.citations.some((c) => citationKind(c) !== kind);
   if (kind === "quoted")
     return `quoted in ${notes}`;
+  if (kind === "paraphrased")
+    return partly ? `partly paraphrased \xB7 ${notes}` : `paraphrased from ${notes}`;
   if (kind === "inferred")
-    return claim.citations.some((c) => citationKind(c) === "quoted") ? `partly paraphrased \xB7 ${notes}` : `paraphrased from ${notes}`;
+    return partly ? `partly inferred \xB7 ${notes}` : `inferred from ${notes}`;
   return kind === "unlocated" ? "passage not found in the note" : "quote not found in the note";
 }
 function renderStrength(container, claim) {
@@ -3089,7 +3122,7 @@ var ChatView = class extends import_obsidian8.ItemView {
     if (tally.notFound)
       parts.push({ text: `${tally.notFound} quote${tally.notFound === 1 ? "" : "s"} not found`, help: "Claude called these quotes, but they aren't in what it read." });
     if (tally.unlocated)
-      parts.push({ text: `${tally.unlocated} passage${tally.unlocated === 1 ? "" : "s"} not found`, help: "Paraphrases whose passage couldn't be found in the note." });
+      parts.push({ text: `${tally.unlocated} passage${tally.unlocated === 1 ? "" : "s"} not found`, help: "Citations whose passage couldn't be found in the note." });
     if (turn.droppedClaims) {
       parts.push({
         text: `${plural3(turn.droppedClaims, "claim")} dropped`,

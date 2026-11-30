@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { parseVaultAnswer, STORED_CONTEXT_CHARS } from "../src/claude/parseAnswer";
-import { buildFootnotedMarkdown, citationLine, claimNumbers, findClaimSpans, sentenceCoverage, tallyCitations, weakestKind, claimStrength } from "../src/citations/markers";
+import { claimQuotes, parseVaultAnswer, STORED_CONTEXT_CHARS } from "../src/claude/parseAnswer";
+import { buildFootnotedMarkdown, citationKind, citationLine, claimNumbers, findClaimSpans, sentenceCoverage, tallyCitations, weakestKind, claimStrength } from "../src/citations/markers";
 import { migrateConversation } from "../src/state/ConversationStore";
 import type { Claim, Conversation } from "../src/model";
 
@@ -43,6 +43,49 @@ describe("parseVaultAnswer", () => {
     expect(notFound!.verified).toBe(false);
     expect(notFound!.demoted).toBe(true);
     expect(notFound!.sourceText).toBe("");
+  });
+
+  it("confirms quotes itself and keeps paraphrase apart from inference", () => {
+    const claim = (text: string, relation: string, excerpt = "The budget was approved in March after two rounds of review.") => ({
+      text,
+      citations: [{ file: "Projects/budget.md", excerpt, relation }],
+    });
+    const answer = parseVaultAnswer(
+      "When?",
+      "trel",
+      raw("x", [
+        claim("The budget was approved in March after two rounds of review.", "quoted"),
+        claim("Approval came in the spring.", "quoted"),
+        claim("Two reviews preceded approval.", "paraphrased"),
+        claim("The budget was approved in March", "paraphrased"),
+        claim("The budget was approved in March after two rounds of review, so the project is funded.", "inferred"),
+        claim("Something.", "quoted", "approved in April"),
+        claim("Something else.", "inferred", "approved in April"),
+        claim("Old shape.", "", "approved in March"),
+      ]),
+      toolCalls,
+      null
+    );
+    const kinds = answer.claims.map((c) => citationKind(c.citations[0]!));
+    expect(kinds).toEqual(["quoted", "paraphrased", "paraphrased", "quoted", "inferred", "quote not found", "unlocated", "inferred"]);
+    expect(answer.claims.map((c) => claimStrength(c.citations))).toEqual(["strong", "strong", "strong", "strong", "moderate", "weak", "weak", "moderate"]);
+  });
+
+  it("reads the older type field when a reply has no relation", () => {
+    const answer = parseVaultAnswer(
+      "When?",
+      "told",
+      raw("x", [{ text: "Approved.", citations: [{ file: "Projects/budget.md", excerpt: "approved in March", type: "quote" }] }]),
+      toolCalls,
+      null
+    );
+    expect(citationKind(answer.claims[0]!.citations[0]!)).toBe("paraphrased");
+  });
+
+  it("matches a quote loosely, in either direction, ignoring end punctuation", () => {
+    expect(claimQuotes("She wrote “the budget was approved.”", "the budget was approved")).toBe(true);
+    expect(claimQuotes("approved in March.", "The budget was approved in March after review")).toBe(true);
+    expect(claimQuotes("Approval came in spring.", "approved in March")).toBe(false);
   });
 
   it("gives ids that are unique across turns (regression)", () => {
@@ -175,7 +218,7 @@ describe("tallyCitations", () => {
         },
       ],
     });
-    expect(tally).toEqual({ quoted: 1, inferred: 1, unlocated: 1, notFound: 1, files: 1 });
+    expect(tally).toEqual({ quoted: 1, paraphrased: 0, inferred: 1, unlocated: 1, notFound: 1, files: 1 });
   });
 });
 
@@ -196,6 +239,8 @@ describe("weakestKind", () => {
     const unlocated = { ...base, id: "3", type: "inferred" as const, verified: false };
     expect(claimStrength([quoted, { ...quoted, id: "4" }])).toBe("strong");
     expect(claimStrength([quoted, inferred])).toBe("moderate");
+    expect(claimStrength([quoted, { ...inferred, id: "5", relation: "paraphrased" as const }])).toBe("strong");
+    expect(claimStrength([{ ...inferred, relation: "inferred" as const }])).toBe("moderate");
     expect(claimStrength([quoted, unlocated])).toBe("weak");
     expect(claimStrength([{ ...quoted, demoted: true, verified: false }])).toBe("weak");
   });

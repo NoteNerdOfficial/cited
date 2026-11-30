@@ -95,20 +95,25 @@ export function citationLine(citation: Citation, link: string): string {
   return `${link} — "${excerpt}" (${citationKindLabel(citation)})`;
 }
 
-export type CitationKind = "quoted" | "inferred" | "unlocated" | "quote not found";
+export type CitationKind = "quoted" | "paraphrased" | "inferred" | "unlocated" | "quote not found";
 
 /** How a citation checked out, weakest last:
- *  - quoted: the passage is in what Claude read, word for word
- *  - inferred: a paraphrase of a passage that was found
- *  - unlocated: a paraphrase whose passage couldn't be found
+ *  - quoted: the claim shares the words of a passage found in the note
+ *  - paraphrased: the claim says what a passage found in the note says
+ *  - inferred: the claim is drawn from a passage found in the note, which
+ *    supports it without stating it
+ *  - unlocated: the passage it draws on couldn't be found
  *  - quote not found: called a quote, but it isn't in what Claude read */
 export function citationKind(citation: Citation): CitationKind {
   if (citation.demoted) return "quote not found";
   if (!citation.verified) return "unlocated";
+  if (citation.relation) return citation.relation;
+  // Saved before relations: "inferred" covered paraphrase and synthesis
+  // alike, so it keeps the weaker of the two.
   return citation.type === "quote" ? "quoted" : "inferred";
 }
 
-export const KIND_ORDER: CitationKind[] = ["quoted", "inferred", "unlocated", "quote not found"];
+export const KIND_ORDER: CitationKind[] = ["quoted", "paraphrased", "inferred", "unlocated", "quote not found"];
 
 /** The weakest kind among `citations`: what a claim's support amounts to. */
 export function weakestKind(citations: Citation[]): CitationKind {
@@ -119,12 +124,13 @@ export function weakestKind(citations: Citation[]): CitationKind {
 
 export type ClaimStrength = "strong" | "moderate" | "weak";
 
-/** How well a claim is backed, by its weakest citation: quoted word for
- *  word, paraphrased from a passage that was found, or resting on a
- *  passage that couldn't be found at all. */
+/** How well a claim is backed, by its weakest citation: the note says it
+ *  (quoted or paraphrased), the note supports it (inferred from a passage
+ *  that was found), or it rests on a passage that couldn't be found. */
 export function claimStrength(citations: Citation[]): ClaimStrength {
   const kind = weakestKind(citations);
-  return kind === "quoted" ? "strong" : kind === "inferred" ? "moderate" : "weak";
+  if (kind === "quoted" || kind === "paraphrased") return "strong";
+  return kind === "inferred" ? "moderate" : "weak";
 }
 
 export function citationKindLabel(citation: Citation): string {
@@ -162,13 +168,14 @@ export function sentenceCoverage(text: string, spans: Array<{ start: number; end
   return { covered: covered.length, total: covered.length + uncovered.length };
 }
 
-export type CitationTally = Record<"quoted" | "inferred" | "unlocated" | "notFound", number> & { files: number };
+export type CitationTally = Record<"quoted" | "paraphrased" | "inferred" | "unlocated" | "notFound", number> & { files: number };
 
 export function tallyCitations(turn: CitedAnswer): CitationTally {
   const citations = turn.claims.flatMap((c) => c.citations);
   const count = (kind: CitationKind) => citations.filter((c) => citationKind(c) === kind).length;
   return {
     quoted: count("quoted"),
+    paraphrased: count("paraphrased"),
     inferred: count("inferred"),
     unlocated: count("unlocated"),
     notFound: count("quote not found"),

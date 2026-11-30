@@ -6,9 +6,13 @@ export const STRENGTHS: ClaimStrength[] = ["strong", "moderate", "weak"];
 
 /** How each citation checked out, in words. */
 const KIND_LABEL: Record<CitationKind, { text: string; help: string }> = {
-  quoted: { text: "quoted", help: "Found word for word in the note Claude read." },
-  inferred: { text: "paraphrased", help: "A paraphrase of a passage found in the note." },
-  unlocated: { text: "passage not found", help: "A paraphrase, but the passage it draws on couldn't be found in the note. Check it before relying on it." },
+  quoted: { text: "quoted", help: "The claim uses the words of the highlighted passage, found word for word in the note Claude read." },
+  paraphrased: { text: "paraphrased", help: "The claim says what the highlighted passage says, in other words." },
+  inferred: {
+    text: "inferred",
+    help: "The note doesn't say this outright: it's Claude's conclusion from the highlighted passage. Check that the step holds.",
+  },
+  unlocated: { text: "passage not found", help: "The passage this draws on couldn't be found in the note. Check it before relying on it." },
   "quote not found": { text: "quote not found", help: "Claude called this a quote, but it isn't in what Claude read. Check it before relying on it." },
 };
 
@@ -22,13 +26,15 @@ export function renderSignal(container: HTMLElement, strength: ClaimStrength): v
   for (let i = 0; i < 3; i++) el.createSpan();
 }
 
-/** "quoted in 2 notes", "paraphrased from 1 note", "passage not found in
+/** "quoted in 2 notes", "inferred from 1 note", "passage not found in
  *  the note": why a claim got its strength. */
 export function strengthReason(claim: Claim): string {
   const kind = weakestKind(claim.citations);
   const notes = plural(new Set(claim.citations.map((c) => c.file)).size, "note");
+  const partly = claim.citations.some((c) => citationKind(c) !== kind);
   if (kind === "quoted") return `quoted in ${notes}`;
-  if (kind === "inferred") return claim.citations.some((c) => citationKind(c) === "quoted") ? `partly paraphrased · ${notes}` : `paraphrased from ${notes}`;
+  if (kind === "paraphrased") return partly ? `partly paraphrased · ${notes}` : `paraphrased from ${notes}`;
+  if (kind === "inferred") return partly ? `partly inferred · ${notes}` : `inferred from ${notes}`;
   return kind === "unlocated" ? "passage not found in the note" : "quote not found in the note";
 }
 
@@ -52,7 +58,7 @@ export function showsOwnKind(claim: Claim, citation: Citation): boolean {
   return claim.citations.length > 1 || citationKind(citation) !== weakestKind(claim.citations);
 }
 
-/** "paraphrased", "passage not found", "changed", "deleted" after a source's name. */
+/** "inferred", "passage not found", "changed", "deleted" after a source's name. */
 export function renderCitationNotes(container: HTMLElement, citation: Citation, showKind: boolean): void {
   const kind = citationKind(citation);
   const notes: Array<{ text: string; help: string; warn: boolean }> = [];

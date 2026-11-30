@@ -1,11 +1,23 @@
 export type CitationType = "quote" | "inferred";
 
+/** How a claim relates to its cited passage: repeats its words, says the
+ *  same thing in other words, or draws a conclusion the passage supports
+ *  without stating it. */
+export type ClaimRelation = "quoted" | "paraphrased" | "inferred";
+
 export interface Citation {
   /** Unique across all conversations (prefixed with the turn's id). */
   id: string;
   /** Vault-relative path. */
   file: string;
+  /** "quote" when Claude said the claim quotes the passage. On citations
+   *  saved before `relation` existed, "quote" meant the excerpt was
+   *  verbatim and "inferred" a paraphrase or synthesis. */
   type: CitationType;
+  /** How the claim relates to the passage. "quoted" is confirmed by the
+   *  app (the claim and the excerpt share the words); "paraphrased" vs.
+   *  "inferred" is Claude's own account. Absent on older citations. */
+  relation?: ClaimRelation;
   /** The excerpt text as Claude cited it. */
   excerpt: string;
   /** Text around the excerpt from what Claude actually read (a Read/Grep

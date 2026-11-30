@@ -495,7 +495,7 @@ export class ChatView extends ItemView {
     const tally = tallyCitations(turn);
     const parts: Array<{ text: string; help: string }> = [];
     if (tally.notFound) parts.push({ text: `${tally.notFound} quote${tally.notFound === 1 ? "" : "s"} not found`, help: "Claude called these quotes, but they aren't in what it read." });
-    if (tally.unlocated) parts.push({ text: `${tally.unlocated} passage${tally.unlocated === 1 ? "" : "s"} not found`, help: "Paraphrases whose passage couldn't be found in the note." });
+    if (tally.unlocated) parts.push({ text: `${tally.unlocated} passage${tally.unlocated === 1 ? "" : "s"} not found`, help: "Citations whose passage couldn't be found in the note." });
     if (turn.droppedClaims) {
       parts.push({
         text: `${plural(turn.droppedClaims, "claim")} dropped`,

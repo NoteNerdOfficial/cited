@@ -1,4 +1,4 @@
-import { Citation, CitationType, CitedAnswer, Claim, QuestionContext } from "../model";
+import { Citation, CitedAnswer, Claim, ClaimRelation, QuestionContext } from "../model";
 import { ToolCallRecord } from "./queryVault";
 import { CITATIONS_DELIMITER } from "./streamText";
 import type { PrefetchedNote } from "../retrieval/rank";
@@ -79,13 +79,17 @@ Once you're confident, reply in exactly two parts, in this order:
     {
       "text": "<a specific claim or sentence, copied verbatim/word-for-word from your answer above -- must be an exact substring of the answer, not a paraphrase of it>",
       "citations": [
-        { "file": "<vault-relative path of a note loaded above, or one you opened with Read or matched with Grep>", "excerpt": "<the specific text from that file supporting this claim>", "type": "quote" or "inferred" }
+        { "file": "<vault-relative path of a note loaded above, or one you opened with Read or matched with Grep>", "excerpt": "<the specific text from that file supporting this claim, copied word for word>", "relation": "quoted" or "paraphrased" or "inferred" }
       ]
     }
   ]
 }
 
-Keep each excerpt to the shortest passage that supports the claim -- usually one sentence or line, never a whole paragraph -- and don't repeat the same excerpt across claims. "quote" means the excerpt is copied verbatim from the file. "inferred" means you synthesized or paraphrased across the passage rather than quoting it -- the excerpt should still be the specific passage you drew on, just not necessarily an exact substring. Each claim's own "text" field must always be an exact substring of the answer though, regardless of the citation type -- this is what lets the app link a claim back to the right spot in your answer, so never summarize or reword it there.
+Keep each excerpt to the shortest passage that supports the claim -- usually one sentence or line, never a whole paragraph -- and don't repeat the same excerpt across claims. Always copy the excerpt word for word from the file, whatever the relation: it's what the app finds and highlights in the note. "relation" says how the claim relates to that excerpt:
+- "quoted": the claim repeats the excerpt's own words.
+- "paraphrased": the claim says what the excerpt says, in other words, and adds nothing to it.
+- "inferred": the excerpt doesn't state the claim but supports it -- the claim is your conclusion from it, combines it with another passage, or reads something into it. Use this whenever the claim goes beyond what the excerpt says.
+Each claim's own "text" field must always be an exact substring of the answer though, whatever the relation -- this is what lets the app link a claim back to the right spot in your answer, so never summarize or reword it there.
 
 Every "file" must be one of the notes loaded above or a file you actually opened with Read or matched with Grep during this turn -- never cite a file you didn't look at. For a note loaded above, the excerpt must come from the text shown for it. If part of your answer isn't backed by a specific vault file, just omit citations for that claim (or omit the claim from the list entirely) rather than inventing one. If nothing in the vault is relevant, say so in the answer and return an empty claims array.`;
 }
@@ -93,7 +97,28 @@ Every "file" must be one of the notes loaded above or a file you actually opened
 interface RawCitation {
   file?: unknown;
   excerpt?: unknown;
+  relation?: unknown;
+  /** The older field ("quote" / "inferred"), still read in case a reply
+   *  uses it. */
   type?: unknown;
+}
+
+/** The relation Claude gave a citation. With none given, assume the
+ *  weakest one that still has a passage behind it: "inferred". */
+function requestedRelation(raw: RawCitation): ClaimRelation {
+  if (raw.relation === "quoted" || raw.relation === "paraphrased" || raw.relation === "inferred") return raw.relation;
+  if (raw.type === "quote") return "quoted";
+  return "inferred";
+}
+
+/** True when `claim` and `excerpt` share their words: one contains the
+ *  other (loosely, see looseIndexOf), ignoring trailing punctuation. */
+export function claimQuotes(claim: string, excerpt: string): boolean {
+  const trim = (s: string) => s.trim().replace(/[\s.,;:!?…]+$/u, "");
+  const a = trim(claim);
+  const b = trim(excerpt);
+  if (!a || !b) return false;
+  return looseIndexOf(a, b) !== null || looseIndexOf(b, a) !== null;
 }
 
 interface RawClaim {
@@ -171,8 +196,9 @@ function pageAt(pageStarts: number[], offset: number): number {
  *    source access, not just a paraphrase issue)
  *  - the excerpt is found in what was read (exactly, or differing only in
  *    whitespace/quote style) -> kept with its highlight location
- *  - it isn't -> kept without a location; a claimed "quote" is flagged
- *    `demoted` ("quote not found") rather than passed off as a paraphrase.
+ *  - it isn't -> kept without a location; one Claude called quoted is
+ *    flagged `demoted` ("quote not found") rather than passed off as a
+ *    paraphrase.
  *
  * `scopePath`, if set, is enforced here too: tool calls against files
  * outside it are dropped from the citation pool before matching, so a
@@ -250,7 +276,13 @@ export function parseVaultAnswer(
       const excerpt = rawCitation.excerpt.trim();
       if (!excerpt) continue;
       const match = looseIndexOf(entry.text, excerpt);
-      const requestedType: CitationType = rawCitation.type === "inferred" ? "inferred" : "quote";
+      const requested = requestedRelation(rawCitation);
+      // "Quoted" is checked here rather than taken on trust: a claim Claude
+      // called quoted or paraphrased is quoted exactly when it shares the
+      // excerpt's words. Both stay strong; "inferred" is never upgraded,
+      // since containing the passage doesn't mean adding nothing to it.
+      const relation: ClaimRelation =
+        match && requested !== "inferred" ? (claimQuotes(rawClaim.text, excerpt) ? "quoted" : "paraphrased") : requested;
 
       let sourceText = "";
       let location: Citation["location"] = null;
@@ -264,12 +296,13 @@ export function parseVaultAnswer(
       citations.push({
         id: `${turnId}-c${++citationCounter}`,
         file: canonicalPath(rawCitation.file),
-        type: match ? requestedType : "inferred",
+        type: match && relation === "quoted" ? "quote" : "inferred",
+        relation,
         excerpt,
         sourceText,
         location,
         verified: match !== null,
-        demoted: !match && requestedType === "quote",
+        demoted: !match && requested === "quoted",
         ...(match && entry.pageStarts ? { page: pageAt(entry.pageStarts, match.from) } : {}),
         // Stamped in by ConversationStore right after this CitedAnswer is
         // built, using the Obsidian vault API -- this module has no
